@@ -123,10 +123,23 @@ molgnn benchmark --config configs/esol_all_models_3seeds_50epochs.yaml
 ```
 
 Each model and seed gets its own output directory. Models with special data
-requirements are skipped by the default benchmark unless they are selected
-explicitly. The benchmark root contains one nested `aggregate_metrics.json`
-covering every selected model. It is marked `partial` and records failures when
-not all configured model/seed runs complete.
+requirements use their registered transforms and shared geometry contract.
+When a config omits both `model` and `models`, the default benchmark selects all
+paper-model entries with `benchmark_enabled: true`; the framework-only
+`gcn_baseline` remains excluded. An explicit `models` list always selects only
+the named entries. Running the complete default set can take substantial
+compute, especially for geometry-dependent and pretrained architectures; use
+an explicit list and lightweight overrides for quick checks. The benchmark
+root contains one nested
+`aggregate_metrics.json` covering every selected model. It is marked `partial`
+and records failures when not all configured model/seed runs complete.
+
+Before a long benchmark, run the one-epoch MoleculeNet compatibility gate for
+the intended models:
+
+```bash
+molgnn moleculenet-smoke --models dmpnn dimenet schnet --epochs 1 --device cpu
+```
 
 ## Common commands
 

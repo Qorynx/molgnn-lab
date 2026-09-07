@@ -20,10 +20,8 @@ tests/*
 !tests/test_describe_model_cli.py
 !tests/test_cli_hooks.py
 !tests/test_geometry_pipeline.py
+!tests/test_moleculenet_smoke.py
 uv.lock
-
-# Local-only exhaustive compatibility matrix (never committed).
-/src/molgnn/moleculenet_smoke.py
 
 # Keep public example and smoke configurations
 configs/*

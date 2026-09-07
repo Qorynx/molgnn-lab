@@ -1261,7 +1261,7 @@ def test_mgcn_registers_pure_3d_contract() -> None:
     assert spec.geometry_requirement == "required"
     assert spec.geometry_role == "pure_3d"
     assert spec.prediction_reducer_name == "identity"
-    assert spec.benchmark_enabled is False
+    assert spec.benchmark_enabled is True
 
 
 def test_mgcn_pair_embedding_is_symmetric_and_collision_free() -> None:

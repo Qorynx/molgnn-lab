@@ -59,6 +59,9 @@ def register_builtin_models() -> None:
             "gcn_baseline",
             required_batch_fields=GCNBaseline.required_batch_fields,
             prediction_reducer_name="identity",
+            # Retained as the framework/reference implementation, but excluded
+            # from model-zoo benchmark comparisons.
+            benchmark_enabled=False,
             benchmark_order=10,
         )(GCNBaseline)
     if "neural_fingerprint" not in available_models():
@@ -107,7 +110,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=32,
         )(DimeNet2020)
     if "dgt" not in available_models():
@@ -129,7 +132,7 @@ def register_builtin_models() -> None:
             prediction_reducer_name="identity",
             geometry_requirement="none",
             geometry_role="none",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=43,
         )(DGT2026)
     if "dimenet_pp" not in available_models():
@@ -144,7 +147,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=42,
         )(DimeNetPlusPlus2020)
     if "gemnet_t" not in available_models():
@@ -162,7 +165,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=40,
         )(GemNetT)
     if "gemnet_q" not in available_models():
@@ -183,7 +186,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=41,
         )(GemNetQ)
     if "schnet" not in available_models():
@@ -199,7 +202,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=33,
         )(SchNet)
     if "eqgat" not in available_models():
@@ -215,7 +218,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=34,
         )(EQGAT)
     if "hmgnn" not in available_models():
@@ -233,7 +236,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=35,
         )(HMGNN)
     if "equiformer" not in available_models():
@@ -249,7 +252,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=36,
         )(Equiformer)
     if "painn" not in available_models():
@@ -265,7 +268,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=37,
         )(PaiNN)
     if "pvd_torchmd_et" not in available_models():
@@ -298,7 +301,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=39,
         )(PVDTorchMDET)
     if "mgcn" not in available_models():
@@ -314,7 +317,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=44,
         )(MGCN)
     if "mxmnet" not in available_models():
@@ -342,7 +345,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=43,
         )(MXMNet2020)
     if "visnet" not in available_models():
@@ -358,7 +361,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=38,
         )(ViSNet)
     if "ewaldmp" not in available_models():
@@ -374,7 +377,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=39,
         )(EwaldMP)
     if "emnn" not in available_models():
@@ -421,7 +424,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=46,
         )(MPNNDistanceBins3D)
     if "trimnet_2020" not in available_models():
@@ -447,7 +450,7 @@ def register_builtin_models() -> None:
             graph_transform_name="gpspp_inputs",
             transform_output_fields=("gpspp_pair_index", "gpspp_spd"),
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=67,
         )(GPSPlusPlus)
     if "transformer_m" not in available_models():
@@ -466,7 +469,7 @@ def register_builtin_models() -> None:
                 "transformer_m_path_type",
             ),
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=68,
         )(TransformerM)
     if "graphormer" not in available_models():
@@ -485,7 +488,7 @@ def register_builtin_models() -> None:
                 "graphormer_path_edge_type",
             ),
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=69,
         )(Graphormer)
     if "grover" not in available_models():
@@ -499,7 +502,7 @@ def register_builtin_models() -> None:
                 "grover_reverse_bond",
             ),
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=69,
         )(GROVER)
     if "himnet" not in available_models():
@@ -529,7 +532,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="hybrid",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=80,
         )(FragNet)
     if "potentialnet" not in available_models():
@@ -553,7 +556,7 @@ def register_builtin_models() -> None:
             geometry_requirement="optional",
             geometry_role="hybrid",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=80,
         )(PotentialNet)
     if "resgat" not in available_models():
@@ -604,7 +607,7 @@ def register_builtin_models() -> None:
             geometry_requirement="required",
             geometry_role="pure_3d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=90,
         )(SphereNet2022)
     if "molclr_gin" not in available_models():
@@ -759,9 +762,9 @@ def register_builtin_models() -> None:
             geometry_requirement="none",
             geometry_role="none",
             prediction_reducer_name="identity",
-            # The paper profile is ~100M parameters; keep it out of the
-            # default all-model benchmark but always runnable explicitly.
-            benchmark_enabled=False,
+            # The paper profile is ~100M parameters; benchmark configs should
+            # normally provide the lightweight per-model override.
+            benchmark_enabled=True,
             benchmark_order=87,
         )(KPGT)
     if "3d_infomax" not in available_models():
@@ -794,7 +797,7 @@ def register_builtin_models() -> None:
             geometry_requirement="none",
             geometry_role="topology_2d",
             prediction_reducer_name="identity",
-            benchmark_enabled=False,
+            benchmark_enabled=True,
             benchmark_order=88,
         )(ThreeDInfomax)
     if "pretrain_gnns" not in available_models():
@@ -818,10 +821,9 @@ def register_builtin_models() -> None:
             geometry_requirement="none",
             geometry_role="none",
             prediction_reducer_name="identity",
-            # The paper encoder is deliberately opt-in for the default
-            # all-model benchmark because its 300-wide, five-layer profile is
-            # materially larger than the lightweight smoke configuration.
-            benchmark_enabled=False,
+            # The paper encoder is materially larger than the lightweight
+            # smoke configuration; benchmark configs may override its width.
+            benchmark_enabled=True,
             benchmark_order=89,
         )(PretrainGNNs)
     if "himol" not in available_models():

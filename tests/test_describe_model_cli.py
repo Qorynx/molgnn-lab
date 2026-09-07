@@ -124,7 +124,7 @@ def test_describe_model_reports_dimenet_coordinate_contract(capsys) -> None:
     assert payload["prediction_reducer_name"] == "identity"
     assert payload["geometry_requirement"] == "required"
     assert payload["geometry_role"] == "pure_3d"
-    assert payload["benchmark_enabled"] is False
+    assert payload["benchmark_enabled"] is True
     assert payload["benchmark_order"] == 32
 
 
@@ -148,7 +148,7 @@ def test_describe_model_reports_dimenet_pp_coordinate_contract(capsys) -> None:
     assert payload["prediction_reducer_name"] == "identity"
     assert payload["geometry_requirement"] == "required"
     assert payload["geometry_role"] == "pure_3d"
-    assert payload["benchmark_enabled"] is False
+    assert payload["benchmark_enabled"] is True
     assert payload["benchmark_order"] == 42
 
 
@@ -171,7 +171,7 @@ def test_describe_model_reports_gpspp_contract(capsys) -> None:
     assert payload["optional_batch_fields"] == []
     assert payload["graph_transform_name"] == "gpspp_inputs"
     assert payload["prediction_reducer_name"] == "identity"
-    assert payload["benchmark_enabled"] is False
+    assert payload["benchmark_enabled"] is True
     assert payload["benchmark_order"] == 67
 
 
@@ -234,7 +234,7 @@ def test_describe_model_reports_mpnn_3d_distance_bin_contract(capsys) -> None:
     ]
     assert payload["graph_transform_name"] == "mpnn_3d_distance_bins"
     assert payload["prediction_reducer_name"] == "identity"
-    assert payload["benchmark_enabled"] is False
+    assert payload["benchmark_enabled"] is True
     assert payload["benchmark_order"] == 46
 
 
@@ -281,7 +281,7 @@ def test_describe_model_reports_potentialnet_contract(capsys) -> None:
     ]
     assert payload["graph_transform_name"] == "potentialnet_inputs"
     assert payload["prediction_reducer_name"] == "identity"
-    assert payload["benchmark_enabled"] is False
+    assert payload["benchmark_enabled"] is True
     assert payload["benchmark_order"] == 80
 
 

@@ -30,6 +30,7 @@ def test_builtin_registration_and_context_injection() -> None:
     )
     assert isinstance(model, nn.Module)
     assert "gcn_baseline" in available_models()
+    assert get_model_spec("gcn_baseline").benchmark_enabled is False
     assert sum(parameter.numel() for parameter in model.parameters()) > 0
     attentive = build_model(
         "attentivefp",
@@ -98,7 +99,7 @@ def test_builtin_registration_and_context_injection() -> None:
         "dimenet_triplet_edge_index",
     )
     assert dimenet_spec.prediction_reducer_name == "identity"
-    assert dimenet_spec.benchmark_enabled is False
+    assert dimenet_spec.benchmark_enabled is True
     assert dimenet_spec.benchmark_order == 32
     dimenet_pp = build_model(
         "dimenet_pp",
@@ -133,7 +134,7 @@ def test_builtin_registration_and_context_injection() -> None:
     assert dimenet_pp_spec.prediction_reducer_name == "identity"
     assert dimenet_pp_spec.geometry_requirement == "required"
     assert dimenet_pp_spec.geometry_role == "pure_3d"
-    assert dimenet_pp_spec.benchmark_enabled is False
+    assert dimenet_pp_spec.benchmark_enabled is True
     assert dimenet_pp_spec.benchmark_order == 42
     dgt = build_model(
         "dgt",
@@ -166,7 +167,7 @@ def test_builtin_registration_and_context_injection() -> None:
     assert dgt_spec.prediction_reducer_name == "identity"
     assert dgt_spec.geometry_requirement == "none"
     assert dgt_spec.geometry_role == "none"
-    assert dgt_spec.benchmark_enabled is False
+    assert dgt_spec.benchmark_enabled is True
     assert dgt_spec.benchmark_order == 43
     gpspp = build_model(
         "gpspp",
@@ -197,7 +198,7 @@ def test_builtin_registration_and_context_injection() -> None:
         "gpspp_spd",
     )
     assert gpspp_spec.prediction_reducer_name == "identity"
-    assert gpspp_spec.benchmark_enabled is False
+    assert gpspp_spec.benchmark_enabled is True
     assert gpspp_spec.benchmark_order == 67
     emnn = build_model(
         "emnn",
@@ -261,7 +262,7 @@ def test_builtin_registration_and_context_injection() -> None:
         "mpnn_3d_edge_type",
     )
     assert mpnn_3d_spec.prediction_reducer_name == "identity"
-    assert mpnn_3d_spec.benchmark_enabled is False
+    assert mpnn_3d_spec.benchmark_enabled is True
     assert mpnn_3d_spec.benchmark_order == 46
     molecular_graph_embedding = build_model(
         "molecular_graph_embedding",
@@ -359,7 +360,7 @@ def test_builtin_registration_and_context_injection() -> None:
         "edge_index_fbonds",
         "edge_attr_fbonds",
     )
-    assert fragnet_spec.benchmark_enabled is False
+    assert fragnet_spec.benchmark_enabled is True
     potentialnet = build_model(
         "potentialnet",
         {
@@ -388,7 +389,7 @@ def test_builtin_registration_and_context_injection() -> None:
         "potentialnet_stage2_edge_type",
         "potentialnet_use_spatial",
     )
-    assert potentialnet_spec.benchmark_enabled is False
+    assert potentialnet_spec.benchmark_enabled is True
 
 
 def test_unknown_model_lists_available_models() -> None:
@@ -413,7 +414,7 @@ def test_pretrain_gnns_registration_contract_and_factory() -> None:
     )
     assert spec.geometry_requirement == "none"
     assert spec.geometry_role == "none"
-    assert spec.benchmark_enabled is False
+    assert spec.benchmark_enabled is True
     model = build_model(
         "pretrain_gnns",
         {"num_layer": 2, "emb_dim": 8},
@@ -451,28 +452,53 @@ def test_benchmark_selection_uses_default_order_and_preserves_explicit_order() -
     register_builtin_models()
 
     assert tuple(spec.name for spec in benchmark_models()) == (
-        "gcn_baseline",
         "neural_fingerprint",
         "attentivefp",
         "ampnn",
         "dmpnn",
+        "dimenet",
+        "schnet",
+        "eqgat",
         "emnn",
+        "hmgnn",
+        "equiformer",
+        "painn",
+        "visnet",
+        "ewaldmp",
+        "pvd_torchmd_et",
+        "gemnet_t",
         "hignn",
+        "gemnet_q",
+        "dimenet_pp",
+        "dgt",
+        "mxmnet",
+        "mgcn",
         "mpnn",
+        "mpnn_3d_distance_bins",
         "molecular_graph_embedding",
         "trimnet_2020",
         "weave",
+        "gpspp",
+        "transformer_m",
+        "graphormer",
+        "grover",
         "himnet",
         "resgat",
         "mvgnn_cross",
         "egnn",
         "mat",
         "molclr_gin",
+        "fragnet",
+        "potentialnet",
         "molclr_gcn",
         "unimol",
         "molebert",
         "graphmvp",
         "chemrl_gem",
+        "kpgt",
+        "3d_infomax",
+        "pretrain_gnns",
+        "spherenet",
         "himol",
     )
     assert tuple(
