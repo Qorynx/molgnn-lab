@@ -1,6 +1,6 @@
-# molgnn-lab
+# Molecular GNN Models Benchmarks
 
-`molgnn-lab` is a small model zoo for training and comparing graph neural
+`molgnn-lab` is a model zoo and benchmarking framework for graph neural
 networks on molecular data. Experiments are configured with YAML files and run
 from the `molgnn` command-line interface.
 

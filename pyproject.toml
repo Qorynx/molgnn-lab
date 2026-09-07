@@ -19,6 +19,10 @@ dependencies = [
     "torch-geometric>=2.7,<3",
 ]
 
+[project.urls]
+Repository = "https://github.com/biochem-data-sci/gnn-models-benchmarks"
+Issues = "https://github.com/biochem-data-sci/gnn-models-benchmarks/issues"
+
 [project.optional-dependencies]
 # DimeNet constructs the fixed spherical-Bessel roots at model construction
 # time.  Keeping SciPy optional preserves the lean import/runtime path for
