@@ -5,6 +5,16 @@
 .python-version
 # Internal design, audit, and planning material stays in the local workspace.
 docs/*
+!docs/README.md
+!docs/user-guide/
+docs/user-guide/*
+!docs/user-guide/data.md
+!docs/user-guide/configuration.md
+!docs/user-guide/models.md
+!docs/user-guide/results.md
+!docs/user-guide/troubleshooting.md
+!docs/user-guide/advanced.md
+/output/pdf/guide.pdf
 papers/
 paper_pdf/
 tmp/

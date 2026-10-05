@@ -1,215 +1,399 @@
-# Molecular GNN Models Benchmarks
+# molgnn-lab
 
-`molgnn-lab` is a model zoo and benchmarking framework for graph neural
-networks on molecular data. Experiments are configured with YAML files and run
-from the `molgnn` command-line interface.
+Train and compare graph models for molecular data.
 
-For a detailed Vietnamese walkthrough, see [guide.pdf](output/pdf/guide.pdf)
-(22 pages: setup, data, YAML, model-family selection, geometry, checkpoints,
-results, troubleshooting, and the built-in model catalog).
+You provide a dataset and a YAML config file. The project prepares the data,
+trains the selected models, saves checkpoints, and reports test results.
+There are 49 built-in models. You can choose a model by name or choose a group,
+such as `transformer`, `mpnn`, or `hierarchical`.
 
-## Requirements
+## Contents
 
-- Python 3.11
-- Windows or Linux
-- A GPU is optional
+- [Install the project](#1-install-the-project)
+- [Prepare your data](#2-prepare-your-data)
+- [Train your first model](#3-train-your-first-model)
+- [Run several models](#4-run-several-models)
+- [Choose a model family](#5-choose-a-model-family)
+- [Check before a long run](#6-check-before-a-long-run)
+- [Read the results](#7-read-the-results)
+- [Important limits](#8-important-limits)
+- [More help](#9-more-help)
 
-## Installation
+## 1. Install the project
 
-From the project directory, create a virtual environment:
+Use **Python 3.11** on Windows or Linux. A GPU is optional.
+Open a terminal in the project folder.
 
-```bash
-python -m venv .venv
-```
-
-Activate it on Windows PowerShell:
+### Windows PowerShell
 
 ```powershell
+py -3.11 -m venv .venv
 .venv\Scripts\Activate.ps1
-```
-
-Or on Linux:
-
-```bash
-source .venv/bin/activate
-```
-
-Install the project and check that the CLI is available:
-
-```bash
 python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-molgnn --version
+python -m pip install -e .
 ```
 
-PyTorch is installed as a project dependency. If you need a specific CUDA
-build, install the matching PyTorch package before installing `molgnn-lab`.
+If the project already has a working `.venv`, use it instead of creating another one.
 
-## Prepare a dataset
+### Linux
 
-The project does not download datasets automatically. For a basic regression
-experiment, create `data/dataset.csv` with a SMILES column and a target column:
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e .
+```
+
+The `-e` option makes the installed package use your source folder.
+This is useful when the source code changes. You can also use
+`python -m pip install -r requirements.txt`, but that installs a normal copy.
+You may need to install it again after changing the source.
+
+### Check the installation
+
+```bash
+python --version
+molgnn --version
+molgnn --help
+python -c "import molgnn; print(molgnn.__file__)"
+```
+
+The last command shows which copy of the project Python is using.
+
+Some models need extra packages. If you plan to use the full model collection:
+
+```bash
+python -m pip install -e ".[dimenet,gemnet,spherenet,mxmnet,equiformer]"
+```
+
+These extras provide SciPy and e3nn for the models that need them.
+You can list models without these extras, but running a model that needs them
+will require the extra package. For setup problems, see
+[troubleshooting](docs/user-guide/troubleshooting.md).
+
+## 2. Prepare your data
+
+Create a `data/` folder. Save the following example as `data/demo.csv`:
 
 ```csv
-smiles,target
-CCO,0.42
-CC(=O)O,0.81
+smiles,target,split
+CC,0.25,train
+CCC,0.40,train
+CCO,0.65,train
+CCN,0.72,train
+CC(=O)O,0.90,train
+c1ccccc1,1.20,validation
+CCCO,0.82,validation
+CCCN,0.86,test
+c1ccncc1,1.30,test
 ```
 
-Binary classification targets should be `0` or `1`. If your column names or
-file location are different, update the `data` section in the YAML config.
+These are made-up values for learning how to run the project.
+They are not a real benchmark dataset.
 
-## Run an experiment
+Each row has a molecule written as SMILES, a value to predict, and a split label.
+The splits are:
 
-### Select a model family for benchmarks
+- `train`: used to learn model weights.
+- `validation`: used to choose the best training checkpoint.
+- `test`: used to measure the final result.
 
-Models have overlapping family labels and four descriptive taxonomy axes:
-propagation, structure, representation, and interaction scope. Inspect them:
+For real data, use enough samples in all three splits.
+The project does not download a real MoleculeNet dataset for this CSV workflow.
 
-```bash
-molgnn list-families
-molgnn list-models --families transformer --format json
-molgnn describe-model --model graphmvp --format json
-```
+For missing labels, leave the cell empty. Do not replace a missing label with
+`0`, because the project treats `0` as a real label.
+For classification, observed labels must be `0` or `1`.
 
-Available families: `mpnn`, `transformer`, `attention`, `pretrained`,
-`geometric`, `equivariant`, `hierarchical`, `multiview`, `convolution`.
-`mpnn` is broad (including graph convolution and local equivariant attention),
-not just the model named `mpnn`. `attention` also includes non-transformer
-attention and attention readout/fusion. `pretrained` means method lineage;
-it does **not** load weights. Geometric/pretraining-view labels do not override
-runtime geometry contracts (e.g. GraphMVP and 3D Infomax downstream use 2D).
+See [data preparation](docs/user-guide/data.md) for multiple targets,
+classification, QM9, and protein-ligand data.
 
-Preview selection without loading datasets, then run:
+## 3. Train your first model
 
-```bash
-molgnn benchmark --config configs/example.yaml --families transformer --dry-run
-molgnn benchmark --config configs/example.yaml --families transformer
-molgnn moleculenet-smoke --families hierarchical --epochs 1 --device cpu
-```
-
-CLI `--families` replaces the config's model/family selection and keeps only
-matching per-model overrides. Multiple families use union, with no duplicates.
-Defaults and training sizes are unchanged; selecting a family does not make
-large models lightweight. The reference `gcn_baseline` remains excluded from
-automatic benchmarks but can be explicitly selected by name.
-
-Alternatively use this top-level YAML selection (remove the legacy `model`
-section; use the `benchmark`, not `train`, command):
+Save this complete config as `configs/demo.yaml`:
 
 ```yaml
-model_families: [transformer]
-# Optional candidate subset: intersection with the family union.
-models: [graphormer, gpspp, grover]
-model_overrides:
-  graphormer:
-    parameters:
-      hidden_dim: 64
-```
+experiment:
+  name: demo_dmpnn_v1
+  seeds: [17]
+  output_dir: ../runs
 
-Unknown families or an empty match fail before dataset preparation. In YAML,
-inactive per-model overrides are errors, including in `--dry-run`. `extends`
-replaces an inherited selection when a child supplies a new `model`, `models`,
-or `model_families`; supply both `models` and `model_families` in the child to
-request their intersection. The four-axis labels follow the supplied taxonomy
-with notes for local adaptations; they do not change model implementations.
-
-The included example uses a GCN for regression. First, check its config:
-
-```bash
-molgnn validate-config --config configs/example.yaml
-```
-
-Then start training:
-
-```bash
-molgnn train --config configs/example.yaml
-```
-
-Results are written to `runs/example_gcn_regression/`. The folder contains the
-resolved config, checkpoints, training history, metrics, and test predictions.
-For each seed, `run_results.json` stores the dataset split and one nested
-loss/metrics object per completed epoch. Test history and predictions remain
-separate CSV artifacts. After every configured seed finishes,
-`aggregate_metrics.json` reports final test metrics from each best-validation
-checkpoint as mean and sample standard deviation (`ddof=1`). A single completed
-run has `std: null` because its run-to-run variation cannot be estimated.
-
-To run another experiment, copy an existing file from `configs/` and change the
-dataset, model, and training settings. The main fields are:
-
-```yaml
 data:
-  path: ../data/dataset.csv
+  source: csv_smiles
+  path: ../data/demo.csv
   smiles_column: smiles
   target_columns: [target]
+  split: predefined
+  split_column: split
+  invalid_smiles: error
 
 model:
-  name: gcn_baseline
+  name: dmpnn
+  parameters:
+    hidden_dim: 32
+    depth: 3
+    dropout: 0.0
 
 training:
-  epochs: 20
-  device: auto
+  epochs: 2
+  batch_size: 5
+  learning_rate: 0.001
+  patience: 2
+  monitor: val_loss
+  monitor_mode: min
+  device: cpu
+  num_workers: 0
 
 task:
   type: regression
+  loss: mse
+  metrics: [rmse, mae]
+  target_scaling: true
 ```
 
-Paths in a config file are resolved relative to that config's directory.
-
-## Models and input requirements
-
-Models can require different graph fields, especially models that use 3D
-coordinates or fragment graphs. Check a model before using it:
+Run these commands from the project folder:
 
 ```bash
-molgnn describe-model --model dmpnn
-molgnn describe-model --model dmpnn --format json
+molgnn validate-config --config configs/demo.yaml
+molgnn train --config configs/demo.yaml
 ```
 
-For a quick check, the repository also includes lightweight configs such as
-`configs/gcn_smoke.yaml`, `configs/ampnn_smoke.yaml`, and
-`configs/emnn_smoke.yaml`.
+The config runs a small D-MPNN for two epochs on CPU.
+Results go to `runs/demo_dmpnn_v1/seed_017/`.
+This is a quick example, not the settings used in the original paper.
 
-## Benchmark multiple models
+Paths such as `../data/demo.csv` are relative to the **config folder**.
+In this example, the YAML is in `configs/`, so `../data/` points to
+the project's `data/` folder.
 
-Use a config with a `models` list, then run:
+To use several seeds, change `seeds: [17]` to `seeds: [17, 42, 123]`.
+Use a new `experiment.name` when you want to keep results from an earlier run.
+
+**Warning:** running the same experiment and seed again can replace its saved
+files. It does not automatically continue from the old checkpoint.
+
+See [config files](docs/user-guide/configuration.md) for all main settings.
+
+## 4. Run several models
+
+Use `benchmark`, not `train`, when you want to run more than one model.
+
+Copy `configs/demo.yaml` to `configs/compare.yaml`. Give it a new experiment
+name, such as `demo_compare_v1`. Remove the whole `model:` section and add:
+
+```yaml
+models: [dmpnn, attentivefp]
+
+model_overrides:
+  dmpnn:
+    parameters:
+      hidden_dim: 32
+      depth: 3
+      dropout: 0.0
+  attentivefp:
+    parameters:
+      hidden_dim: 32
+      num_atom_layers: 2
+      num_molecule_layers: 2
+    training:
+      learning_rate: 0.0005
+```
+
+Keep the data, training, and task sections from the first config.
+This block alone is not a complete config.
+
+First check the selected models, then run them:
 
 ```bash
-molgnn benchmark --config configs/esol_all_models_3seeds_50epochs.yaml
+molgnn benchmark --config configs/compare.yaml --dry-run
+molgnn benchmark --config configs/compare.yaml
 ```
 
-Each model and seed gets its own output directory. Models with special data
-requirements use their registered transforms and shared geometry contract.
-When a config omits both `model` and `models`, the default benchmark selects all
-paper-model entries with `benchmark_enabled: true`; the framework-only
-`gcn_baseline` remains excluded. An explicit `models` list always selects only
-the named entries. Running the complete default set can take substantial
-compute, especially for geometry-dependent and pretrained architectures; use
-an explicit list and lightweight overrides for quick checks. The benchmark
-root contains one nested
-`aggregate_metrics.json` covering every selected model. It is marked `partial`
-and records failures when not all configured model/seed runs complete.
+Models run one at a time. Each model runs once per seed.
+Two models with three seeds produce six runs.
 
-Before a long benchmark, run the one-epoch MoleculeNet compatibility gate for
-the intended models:
+You can set model-specific sizes and training settings under
+`model_overrides`. Parameter names differ between models.
+Do not copy every model's parameters from D-MPNN.
+
+If a benchmark config has no `model`, `models`, or `model_families` selection,
+it runs all 48 benchmark-enabled models. This can take a long time.
+The reference `gcn_baseline` is left out of that default list, but you can
+include it by naming it in `models`.
+
+## 5. Choose a model family
+
+A family is a group of models that share a method.
+A model can belong to more than one group.
 
 ```bash
-molgnn moleculenet-smoke --models dmpnn dimenet schnet --epochs 1 --device cpu
+molgnn list-families
+molgnn list-models --families transformer
+molgnn describe-model --model graphormer --format json
 ```
 
-## Common commands
+| Family | Simple meaning |
+| --- | --- |
+| `mpnn` | Models that pass information between graph parts |
+| `transformer` | Models that use Transformer layers |
+| `attention` | Models that use attention, including some non-Transformers |
+| `pretrained` | Models from methods that use pretraining |
+| `geometric` | Models with distance or shape information, sometimes only during pretraining |
+| `equivariant` | Models designed to keep vector changes consistent with rotations |
+| `hierarchical` | Models that use several levels, such as atoms and fragments |
+| `multiview` | Models that combine more than one view of a molecule |
+| `convolution` | Models that use graph convolution |
+
+### Choose a family in YAML
+
+For a small Transformer comparison, copy the first config to
+`configs/transformers.yaml`, change the experiment name, remove `model:`,
+and add:
+
+```yaml
+model_families: [transformer]
+models: [graphormer, gpspp]
+
+model_overrides:
+  graphormer:
+    parameters:
+      hidden_dim: 32
+      num_heads: 4
+      num_layers: 1
+      ffn_dim: 64
+  gpspp:
+    parameters:
+      node_dim: 32
+      edge_dim: 16
+      global_dim: 16
+      depth: 1
+      num_heads: 4
+```
+
+This runs only the named models that also match the selected family.
 
 ```bash
-# Validate a config
-molgnn validate-config --config configs/example.yaml
-
-# Train one model
-molgnn train --config configs/example.yaml
-
-# Inspect a model's expected inputs
-molgnn describe-model --model hignn
-
-# Show CLI help
-molgnn --help
+molgnn benchmark --config configs/transformers.yaml --dry-run
+molgnn benchmark --config configs/transformers.yaml
 ```
+
+### Choose a family on the command line
+
+```bash
+molgnn benchmark --config configs/compare.yaml --families transformer --dry-run
+```
+
+**Important:** `--families` replaces the model selection in the YAML.
+The command above selects the whole Transformer family, not just the two models
+in `compare.yaml`. Only matching model overrides are kept. Other selected models
+use their defaults, which may be large.
+
+Keep `--dry-run` until you have checked the list and model sizes.
+To limit the list, use `models` and `model_families` together in YAML.
+
+Choosing several families includes models from **either** group, without running
+the same model twice. A wrong family name or an empty match is an error.
+
+The `pretrained` label **does not load pretrained weights**.
+The `geometric` label **does not mean every selected model uses 3D coordinates
+during prediction**. Read the [model guide](docs/user-guide/models.md) before
+using these groups.
+
+## 6. Check before a long run
+
+These checks do different jobs:
+
+| Check | What it checks |
+| --- | --- |
+| `validate-config` | YAML structure and allowed config values |
+| `benchmark --dry-run` | Which models the config selects |
+| `moleculenet-smoke` | Small training/evaluation runs on 12 task layouts |
+| Short run on your data | Whether your real data and settings work |
+
+```bash
+molgnn moleculenet-smoke --models dmpnn --epochs 1 --device cpu
+molgnn moleculenet-smoke --families hierarchical --epochs 1 --device cpu
+```
+
+Smoke tests use tiny generated datasets and smaller models.
+They test regression, classification, missing labels, and many output targets.
+They do not train on the full real MoleculeNet datasets and do not reproduce
+paper scores. Choose either `--models` or `--families`, not both.
+
+For source-code tests:
+
+```bash
+python -m pip install pytest
+python -m pytest tests/test_registry.py tests/test_describe_model_cli.py -q
+python -m pytest -q
+```
+
+Some full tests also need the optional model packages.
+Start with a smoke test and a short run before a large benchmark.
+
+## 7. Read the results
+
+A single-model run uses:
+
+```text
+runs/demo_dmpnn_v1/
+  experiment_config.yaml
+  summary.csv
+  aggregate_metrics.json
+  seed_017/
+    config.yaml
+    status.json
+    run_results.json
+    best.ckpt
+    last.ckpt
+    test_history.csv
+    test_predictions.csv
+```
+
+A benchmark adds a model folder before the seed folder, for example
+`runs/demo_compare_v1/dmpnn/seed_017/`. It also writes one
+`aggregate_metrics.json` at the benchmark root.
+
+Start with these files:
+
+- `status.json`: whether the run completed or failed.
+- `run_results.json`: dataset split and results for each epoch.
+- `best.ckpt`: the checkpoint chosen using validation results.
+- `test_predictions.csv`: predictions for the test samples.
+- `aggregate_metrics.json`: test results across seeds and any failed runs.
+
+The average uses final test results from the best checkpoint of each seed,
+not results from every epoch. With one seed, `std` is `null` because there
+are not enough runs to calculate it.
+
+A `partial` benchmark result means some requested runs did not finish.
+Do not treat it as a complete comparison.
+See [results and checkpoints](docs/user-guide/results.md) for more detail.
+
+## 8. Important limits
+
+- `train` is for one model. Use `benchmark` for several models or families.
+- There is no shared CLI command for `predict`, `evaluate`, `resume`, or `pretrain`.
+- A valid config or a successful dry-run does not prove the dataset can be loaded.
+- A family selector does not make large default models smaller.
+- Generated 3D coordinates are not always the same coordinates used in a paper.
+- Only load checkpoints and Python hooks from sources you trust.
+- Keep data, checkpoints, and run outputs outside the source folder.
+- Back up results or change the experiment name before rerunning an experiment.
+
+## 9. More help
+
+Use the [documentation index](docs/README.md) to find a specific task:
+
+| Guide | What you will learn |
+| --- | --- |
+| [Data](docs/user-guide/data.md) | CSV columns, missing labels, task types, and other data sources |
+| [Configuration](docs/user-guide/configuration.md) | Settings, splits, seeds, and config inheritance |
+| [Models](docs/user-guide/models.md) | Family selection, required inputs, and 2D/3D behavior |
+| [Results](docs/user-guide/results.md) | Output files, checkpoints, and safe reruns |
+| [Troubleshooting](docs/user-guide/troubleshooting.md) | Common errors and what to check first |
+| [Advanced use](docs/user-guide/advanced.md) | Python API, custom hooks, and adding a model |
+
+Public user guides are under `docs/user-guide/`.
+Local development notes under `docs/development/` are kept separate and are
+not part of the published user documentation.
