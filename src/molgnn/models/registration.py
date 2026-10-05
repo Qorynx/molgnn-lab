@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..registry import available_models, register_model
+from .taxonomy import BUILTIN_TAXONOMY
 from .ampnn_emnn_2020.ampnn import AMPNN
 from .ampnn_emnn_2020.emnn import EMNN
 from .attentivefp_2020 import AttentiveFP
@@ -57,6 +58,7 @@ def register_builtin_models() -> None:
     if "gcn_baseline" not in available_models():
         register_model(
             "gcn_baseline",
+            taxonomy=BUILTIN_TAXONOMY["gcn_baseline"],
             required_batch_fields=GCNBaseline.required_batch_fields,
             prediction_reducer_name="identity",
             # Retained as the framework/reference implementation, but excluded
@@ -67,6 +69,7 @@ def register_builtin_models() -> None:
     if "neural_fingerprint" not in available_models():
         register_model(
             "neural_fingerprint",
+            taxonomy=BUILTIN_TAXONOMY["neural_fingerprint"],
             required_batch_fields=NeuralFingerprint.required_batch_fields,
             graph_transform_name="neural_fingerprint_inputs",
             transform_output_fields=("neural_fp_x", "neural_fp_edge_attr"),
@@ -77,6 +80,7 @@ def register_builtin_models() -> None:
     if "attentivefp" not in available_models():
         register_model(
             "attentivefp",
+            taxonomy=BUILTIN_TAXONOMY["attentivefp"],
             required_batch_fields=AttentiveFP.required_batch_fields,
             prediction_reducer_name="identity",
             benchmark_order=20,
@@ -84,6 +88,7 @@ def register_builtin_models() -> None:
     if "ampnn" not in available_models():
         register_model(
             "ampnn",
+            taxonomy=BUILTIN_TAXONOMY["ampnn"],
             required_batch_fields=AMPNN.required_batch_fields,
             graph_transform_name="ampnn_edge_types",
             transform_output_fields=("ampnn_edge_type",),
@@ -93,6 +98,7 @@ def register_builtin_models() -> None:
     if "dmpnn" not in available_models():
         register_model(
             "dmpnn",
+            taxonomy=BUILTIN_TAXONOMY["dmpnn"],
             required_batch_fields=DMPNN.required_batch_fields,
             graph_transform_name="directed_edges",
             prediction_reducer_name="identity",
@@ -101,6 +107,7 @@ def register_builtin_models() -> None:
     if "dimenet" not in available_models():
         register_model(
             "dimenet",
+            taxonomy=BUILTIN_TAXONOMY["dimenet"],
             required_batch_fields=DimeNet2020.required_batch_fields,
             graph_transform_name="dimenet_inputs",
             transform_output_fields=(
@@ -116,6 +123,7 @@ def register_builtin_models() -> None:
     if "dgt" not in available_models():
         register_model(
             "dgt",
+            taxonomy=BUILTIN_TAXONOMY["dgt"],
             required_batch_fields=DGT2026.required_batch_fields,
             graph_transform_name="dgt_inputs",
             transform_output_fields=(
@@ -138,6 +146,7 @@ def register_builtin_models() -> None:
     if "dimenet_pp" not in available_models():
         register_model(
             "dimenet_pp",
+            taxonomy=BUILTIN_TAXONOMY["dimenet_pp"],
             required_batch_fields=DimeNetPlusPlus2020.required_batch_fields,
             graph_transform_name="dimenet_inputs",
             transform_output_fields=(
@@ -153,6 +162,7 @@ def register_builtin_models() -> None:
     if "gemnet_t" not in available_models():
         register_model(
             "gemnet_t",
+            taxonomy=BUILTIN_TAXONOMY["gemnet_t"],
             required_batch_fields=GemNetT.required_batch_fields,
             graph_transform_name="gemnet_t_inputs",
             transform_output_fields=(
@@ -171,6 +181,7 @@ def register_builtin_models() -> None:
     if "gemnet_q" not in available_models():
         register_model(
             "gemnet_q",
+            taxonomy=BUILTIN_TAXONOMY["gemnet_q"],
             required_batch_fields=GemNetQ.required_batch_fields,
             graph_transform_name="gemnet_q_inputs",
             transform_output_fields=(
@@ -192,6 +203,7 @@ def register_builtin_models() -> None:
     if "schnet" not in available_models():
         register_model(
             "schnet",
+            taxonomy=BUILTIN_TAXONOMY["schnet"],
             required_batch_fields=SchNet.required_batch_fields,
             graph_transform_name="schnet_inputs",
             transform_output_fields=(
@@ -208,6 +220,7 @@ def register_builtin_models() -> None:
     if "eqgat" not in available_models():
         register_model(
             "eqgat",
+            taxonomy=BUILTIN_TAXONOMY["eqgat"],
             required_batch_fields=EQGAT.required_batch_fields,
             graph_transform_name="eqgat_inputs",
             transform_output_fields=(
@@ -224,6 +237,7 @@ def register_builtin_models() -> None:
     if "hmgnn" not in available_models():
         register_model(
             "hmgnn",
+            taxonomy=BUILTIN_TAXONOMY["hmgnn"],
             required_batch_fields=HMGNN.required_batch_fields,
             graph_transform_name="hmgnn_inputs",
             transform_output_fields=(
@@ -242,6 +256,7 @@ def register_builtin_models() -> None:
     if "equiformer" not in available_models():
         register_model(
             "equiformer",
+            taxonomy=BUILTIN_TAXONOMY["equiformer"],
             required_batch_fields=Equiformer.required_batch_fields,
             graph_transform_name="equiformer_inputs",
             transform_output_fields=(
@@ -258,6 +273,7 @@ def register_builtin_models() -> None:
     if "painn" not in available_models():
         register_model(
             "painn",
+            taxonomy=BUILTIN_TAXONOMY["painn"],
             required_batch_fields=PaiNN.required_batch_fields,
             graph_transform_name="painn_inputs",
             transform_output_fields=(
@@ -274,6 +290,7 @@ def register_builtin_models() -> None:
     if "pvd_torchmd_et" not in available_models():
         register_model(
             "pvd_torchmd_et",
+            taxonomy=BUILTIN_TAXONOMY["pvd_torchmd_et"],
             default_parameters=dict(
                 hidden_channels=256,
                 num_layers=8,
@@ -307,6 +324,7 @@ def register_builtin_models() -> None:
     if "mgcn" not in available_models():
         register_model(
             "mgcn",
+            taxonomy=BUILTIN_TAXONOMY["mgcn"],
             required_batch_fields=MGCN.required_batch_fields,
             graph_transform_name="mgcn_inputs",
             transform_output_fields=(
@@ -323,6 +341,7 @@ def register_builtin_models() -> None:
     if "mxmnet" not in available_models():
         register_model(
             "mxmnet",
+            taxonomy=BUILTIN_TAXONOMY["mxmnet"],
             default_parameters={
                 "hidden_dim": 128,
                 "num_layers": 6,
@@ -351,6 +370,7 @@ def register_builtin_models() -> None:
     if "visnet" not in available_models():
         register_model(
             "visnet",
+            taxonomy=BUILTIN_TAXONOMY["visnet"],
             required_batch_fields=ViSNet.required_batch_fields,
             graph_transform_name="visnet_inputs",
             transform_output_fields=(
@@ -367,6 +387,7 @@ def register_builtin_models() -> None:
     if "ewaldmp" not in available_models():
         register_model(
             "ewaldmp",
+            taxonomy=BUILTIN_TAXONOMY["ewaldmp"],
             required_batch_fields=EwaldMP.required_batch_fields,
             graph_transform_name="painn_inputs",
             transform_output_fields=(
@@ -383,6 +404,7 @@ def register_builtin_models() -> None:
     if "emnn" not in available_models():
         register_model(
             "emnn",
+            taxonomy=BUILTIN_TAXONOMY["emnn"],
             required_batch_fields=EMNN.required_batch_fields,
             graph_transform_name="directed_edges",
             prediction_reducer_name="identity",
@@ -391,6 +413,7 @@ def register_builtin_models() -> None:
     if "molecular_graph_embedding" not in available_models():
         register_model(
             "molecular_graph_embedding",
+            taxonomy=BUILTIN_TAXONOMY["molecular_graph_embedding"],
             required_batch_fields=MolecularGraphEmbedding.required_batch_fields,
             graph_transform_name="coley_2017_features",
             prediction_reducer_name="identity",
@@ -399,6 +422,7 @@ def register_builtin_models() -> None:
     if "hignn" not in available_models():
         register_model(
             "hignn",
+            taxonomy=BUILTIN_TAXONOMY["hignn"],
             required_batch_fields=HiGNN.required_batch_fields,
             graph_transform_name="brics_fragments",
             prediction_reducer_name="identity",
@@ -407,6 +431,7 @@ def register_builtin_models() -> None:
     if "mpnn" not in available_models():
         register_model(
             "mpnn",
+            taxonomy=BUILTIN_TAXONOMY["mpnn"],
             required_batch_fields=MPNN.required_batch_fields,
             graph_transform_name="mpnn_edge_types",
             prediction_reducer_name="identity",
@@ -415,6 +440,7 @@ def register_builtin_models() -> None:
     if "mpnn_3d_distance_bins" not in available_models():
         register_model(
             "mpnn_3d_distance_bins",
+            taxonomy=BUILTIN_TAXONOMY["mpnn_3d_distance_bins"],
             required_batch_fields=MPNNDistanceBins3D.required_batch_fields,
             graph_transform_name="mpnn_3d_distance_bins",
             transform_output_fields=(
@@ -430,6 +456,7 @@ def register_builtin_models() -> None:
     if "trimnet_2020" not in available_models():
         register_model(
             "trimnet_2020",
+            taxonomy=BUILTIN_TAXONOMY["trimnet_2020"],
             required_batch_fields=TrimNet2020.required_batch_fields,
             prediction_reducer_name="identity",
             benchmark_order=60,
@@ -437,6 +464,7 @@ def register_builtin_models() -> None:
     if "weave" not in available_models():
         register_model(
             "weave",
+            taxonomy=BUILTIN_TAXONOMY["weave"],
             required_batch_fields=Weave.required_batch_fields,
             graph_transform_name="weave_inputs",
             transform_output_fields=("weave_pair_index", "weave_pair_attr"),
@@ -446,6 +474,7 @@ def register_builtin_models() -> None:
     if "gpspp" not in available_models():
         register_model(
             "gpspp",
+            taxonomy=BUILTIN_TAXONOMY["gpspp"],
             required_batch_fields=GPSPlusPlus.required_batch_fields,
             graph_transform_name="gpspp_inputs",
             transform_output_fields=("gpspp_pair_index", "gpspp_spd"),
@@ -456,7 +485,12 @@ def register_builtin_models() -> None:
     if "transformer_m" not in available_models():
         register_model(
             "transformer_m",
+            taxonomy=BUILTIN_TAXONOMY["transformer_m"],
+            default_parameters=dict(channel_policy="2d"),
             required_batch_fields=TransformerM.required_batch_fields,
+            optional_batch_fields=("pos",),
+            geometry_requirement="optional",
+            geometry_role="hybrid",
             graph_transform_name="transformer_m_inputs",
             transform_output_fields=(
                 "transformer_m_x",
@@ -475,6 +509,7 @@ def register_builtin_models() -> None:
     if "graphormer" not in available_models():
         register_model(
             "graphormer",
+            taxonomy=BUILTIN_TAXONOMY["graphormer"],
             required_batch_fields=Graphormer.required_batch_fields,
             graph_transform_name="graphormer_inputs",
             transform_output_fields=(
@@ -494,6 +529,7 @@ def register_builtin_models() -> None:
     if "grover" not in available_models():
         register_model(
             "grover",
+            taxonomy=BUILTIN_TAXONOMY["grover"],
             required_batch_fields=GROVER.required_batch_fields,
             graph_transform_name="grover_inputs",
             transform_output_fields=(
@@ -508,6 +544,7 @@ def register_builtin_models() -> None:
     if "himnet" not in available_models():
         register_model(
             "himnet",
+            taxonomy=BUILTIN_TAXONOMY["himnet"],
             required_batch_fields=HimNet.required_batch_fields,
             graph_transform_name="himnet_inputs",
             prediction_reducer_name="identity",
@@ -516,6 +553,7 @@ def register_builtin_models() -> None:
     if "fragnet" not in available_models():
         register_model(
             "fragnet",
+            taxonomy=BUILTIN_TAXONOMY["fragnet"],
             required_batch_fields=FragNet.required_batch_fields,
             graph_transform_name="fragnet_inputs",
             transform_output_fields=(
@@ -538,6 +576,7 @@ def register_builtin_models() -> None:
     if "potentialnet" not in available_models():
         register_model(
             "potentialnet",
+            taxonomy=BUILTIN_TAXONOMY["potentialnet"],
             required_batch_fields=PotentialNet.required_batch_fields,
             optional_batch_fields=(
                 "potentialnet_stage2_edge_index",
@@ -562,6 +601,7 @@ def register_builtin_models() -> None:
     if "resgat" not in available_models():
         register_model(
             "resgat",
+            taxonomy=BUILTIN_TAXONOMY["resgat"],
             required_batch_fields=ResGAT.required_batch_fields,
             prediction_reducer_name="identity",
             benchmark_order=75,
@@ -569,6 +609,7 @@ def register_builtin_models() -> None:
     if "mvgnn_cross" not in available_models():
         register_model(
             "mvgnn_cross",
+            taxonomy=BUILTIN_TAXONOMY["mvgnn_cross"],
             required_batch_fields=MVGNNcross.required_batch_fields,
             prediction_reducer_name="identity",
             benchmark_order=76,
@@ -576,6 +617,7 @@ def register_builtin_models() -> None:
     if "mat" not in available_models():
         register_model(
             "mat",
+            taxonomy=BUILTIN_TAXONOMY["mat"],
             required_batch_fields=MAT.required_batch_fields,
             graph_transform_name="mat_inputs",
             geometry_requirement="required",
@@ -586,6 +628,7 @@ def register_builtin_models() -> None:
     if "egnn" not in available_models():
         register_model(
             "egnn",
+            taxonomy=BUILTIN_TAXONOMY["egnn"],
             required_batch_fields=EGNN.required_batch_fields,
             graph_transform_name="egnn_inputs",
             transform_output_fields=("pos",),
@@ -597,6 +640,7 @@ def register_builtin_models() -> None:
     if "spherenet" not in available_models():
         register_model(
             "spherenet",
+            taxonomy=BUILTIN_TAXONOMY["spherenet"],
             required_batch_fields=SphereNet2022.required_batch_fields,
             graph_transform_name="spherenet_inputs",
             transform_output_fields=(
@@ -613,6 +657,7 @@ def register_builtin_models() -> None:
     if "molclr_gin" not in available_models():
         register_model(
             "molclr_gin",
+            taxonomy=BUILTIN_TAXONOMY["molclr_gin"],
             default_parameters=dict(
                 emb_dim=300, feat_dim=256, num_layer=5, drop_ratio=0.0, pool="mean"
             ),
@@ -627,6 +672,7 @@ def register_builtin_models() -> None:
     if "molclr_gcn" not in available_models():
         register_model(
             "molclr_gcn",
+            taxonomy=BUILTIN_TAXONOMY["molclr_gcn"],
             default_parameters=dict(
                 emb_dim=300, feat_dim=256, num_layer=5, drop_ratio=0.0, pool="mean"
             ),
@@ -641,6 +687,9 @@ def register_builtin_models() -> None:
     if "unimol" not in available_models():
         register_model(
             "unimol",
+            taxonomy=BUILTIN_TAXONOMY["unimol"],
+            geometry_requirement="required",
+            geometry_role="pure_3d",
             default_parameters=dict(
                 embed_dim=64, ffn_embed_dim=128, num_layers=2, num_heads=2,
                 num_gaussian_kernels=8, dropout=0.1, attention_dropout=0.1,
@@ -657,6 +706,7 @@ def register_builtin_models() -> None:
     if "molebert" not in available_models():
         register_model(
             "molebert",
+            taxonomy=BUILTIN_TAXONOMY["molebert"],
             default_parameters=dict(
                 hidden_dim=300,
                 num_layers=5,
@@ -675,6 +725,7 @@ def register_builtin_models() -> None:
     if "graphmvp" not in available_models():
         register_model(
             "graphmvp",
+            taxonomy=BUILTIN_TAXONOMY["graphmvp"],
             default_parameters=dict(
                 feature_profile="simple",
                 hidden_dim=300,
@@ -699,6 +750,7 @@ def register_builtin_models() -> None:
     if "chemrl_gem" not in available_models():
         register_model(
             "chemrl_gem",
+            taxonomy=BUILTIN_TAXONOMY["chemrl_gem"],
             default_parameters=dict(
                 hidden_dim=32,
                 num_layers=8,
@@ -729,6 +781,7 @@ def register_builtin_models() -> None:
     if "kpgt" not in available_models():
         register_model(
             "kpgt",
+            taxonomy=BUILTIN_TAXONOMY["kpgt"],
             default_parameters=dict(
                 d_g_feats=768,
                 n_mol_layers=12,
@@ -770,6 +823,7 @@ def register_builtin_models() -> None:
     if "3d_infomax" not in available_models():
         register_model(
             "3d_infomax",
+            taxonomy=BUILTIN_TAXONOMY["3d_infomax"],
             default_parameters=dict(
                 hidden_dim=70,
                 propagation_depth=4,
@@ -803,6 +857,7 @@ def register_builtin_models() -> None:
     if "pretrain_gnns" not in available_models():
         register_model(
             "pretrain_gnns",
+            taxonomy=BUILTIN_TAXONOMY["pretrain_gnns"],
             default_parameters=dict(
                 num_layer=5,
                 emb_dim=300,
@@ -829,6 +884,7 @@ def register_builtin_models() -> None:
     if "himol" not in available_models():
         register_model(
             "himol",
+            taxonomy=BUILTIN_TAXONOMY["himol"],
             default_parameters={
                 "num_layer": 5,
                 "emb_dim": 512,

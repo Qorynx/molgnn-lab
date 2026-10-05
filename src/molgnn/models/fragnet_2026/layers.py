@@ -223,6 +223,8 @@ class FragNetLayerA(nn.Module):
                 dim_size=num_fragments,
                 reduce="sum",
             ).view(num_fragments, self.frag_out)
+            incoming = torch.bincount(target_f, minlength=num_fragments) > 0
+            x_frags_new = torch.where(incoming.unsqueeze(-1), x_frags_new, x_frags_pooled)
         else:
             x_frags_new = x_frags_pooled
 

@@ -202,11 +202,13 @@ class EquivariantLayerNorm(nn.Module):
         normalized_shape: int,
         eps: float = 1.0e-5,
         elementwise_linear: bool = True,
+        source_compatible: bool = False,
     ) -> None:
         super().__init__()
         self.normalized_shape = (int(normalized_shape),)
         self.eps = float(eps)
         self.elementwise_linear = bool(elementwise_linear)
+        self.source_compatible = bool(source_compatible)
         if elementwise_linear:
             self.weight = nn.Parameter(torch.empty(self.normalized_shape))
         else:
@@ -263,9 +265,23 @@ class EquivariantLayerNorm(nn.Module):
                 device=covariance.device,
             )
         ).unsqueeze(0)
-        whitened = self._symmetric_inverse_sqrt(
-            covariance + self.eps * regularizer
-        ) @ centered
+        if self.source_compatible:
+            inverse_sqrt = self._symmetric_inverse_sqrt(covariance + self.eps * regularizer)
+        else:
+            # Isotropic regularization commutes with rotations. Newton-Schulz
+            # avoids undefined eigenvector/SVD gradients at repeated eigenvalues
+            # (including zero/rank-deficient inputs), using only matrix products.
+            identity = torch.eye(3, dtype=covariance.dtype, device=covariance.device)
+            matrix = covariance + self.eps * identity
+            scale = matrix.norm(dim=(-2, -1), keepdim=True)
+            y = matrix / scale
+            z = identity.expand_as(matrix)
+            for _ in range(32):
+                update = 0.5 * (3 * identity - z @ y)
+                y = y @ update
+                z = update @ z
+            inverse_sqrt = z / scale.sqrt()
+        whitened = inverse_sqrt @ centered
         whitened = whitened.to(original_dtype)
         if self.weight is not None:
             whitened = whitened * self.weight.reshape(1, 1, -1)

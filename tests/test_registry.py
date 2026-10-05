@@ -1,5 +1,6 @@
 """Phase 3 model registry contracts."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +20,117 @@ from molgnn.registry import (
     resolve_model_parameters,
     validate_required_batch_fields,
 )
+
+
+def test_taxonomy_covers_all_builtins_and_keeps_runtime_geometry_separate() -> None:
+    from molgnn.models.taxonomy import BUILTIN_TAXONOMY
+    from molgnn.taxonomy import MODEL_FAMILIES
+
+    register_builtin_models()
+    assert len(BUILTIN_TAXONOMY) == 49
+    assert set(BUILTIN_TAXONOMY) <= set(available_models())
+    assert set(MODEL_FAMILIES) == set().union(*(t.families for t in BUILTIN_TAXONOMY.values()))
+    for name, taxonomy in BUILTIN_TAXONOMY.items():
+        assert get_model_spec(name).taxonomy == taxonomy
+        assert all(taxonomy.as_dict()[axis] for axis in (
+            "propagation", "structure", "representation", "scope"
+        ))
+    spec = get_model_spec("3d_infomax")
+    assert "geometric" in spec.taxonomy.families
+    assert spec.geometry_requirement == "none"
+    assert "2D topology" in spec.taxonomy.notes
+
+
+def test_family_union_intersection_order_and_benchmark_exclusions() -> None:
+    register_builtin_models()
+    selected = resolve_benchmark_models(None, families=("hierarchical", "transformer"))
+    expected = tuple(spec for spec in benchmark_models()
+                     if {"hierarchical", "transformer"}.intersection(spec.taxonomy.families))
+    assert selected == expected
+    assert len({s.name for s in selected}) == len(selected)
+    assert "gcn_baseline" not in {s.name for s in resolve_benchmark_models(None, families=("mpnn",))}
+    assert tuple(s.name for s in resolve_benchmark_models(
+        ("unimol", "dmpnn", "graphormer"), families=("transformer",)
+    )) == ("unimol", "graphormer")
+    assert resolve_benchmark_models(("gcn_baseline",), families=("mpnn",))[0].name == "gcn_baseline"
+
+
+@pytest.mark.parametrize("families", [("typo",), (), ("mpnn", "mpnn"), "mpnn"])
+def test_invalid_family_selection_fails_without_fallback(families) -> None:
+    register_builtin_models()
+    with pytest.raises(RegistryError):
+        resolve_benchmark_models(None, families=families)
+
+
+def test_empty_family_intersection_fails() -> None:
+    register_builtin_models()
+    with pytest.raises(RegistryError, match="no models match"):
+        resolve_benchmark_models(("dmpnn",), families=("transformer",))
+
+
+def test_taxonomy_validation_and_custom_registration() -> None:
+    from molgnn.taxonomy import ModelTaxonomy
+
+    with pytest.raises(ValueError, match="unknown"):
+        ModelTaxonomy(("wrong",), ("UNKNOWN",), ("UNKNOWN",), ("UNKNOWN",), ("UNKNOWN",))
+    with pytest.raises(ValueError, match="duplicates"):
+        ModelTaxonomy(("mpnn", "mpnn"), ("UNKNOWN",), ("UNKNOWN",), ("UNKNOWN",), ("UNKNOWN",))
+    with pytest.raises(RegistryError, match="taxonomy"):
+        register_model("invalid_taxonomy", taxonomy={})
+
+
+def test_family_config_inheritance_and_serialization(tmp_path: Path) -> None:
+    from molgnn.config import load_config, to_serializable_dict
+
+    (tmp_path / "base.yaml").write_text("model:\n  name: gcn_baseline\n", encoding="utf-8")
+    path = tmp_path / "family.yaml"
+    path.write_text("extends: base.yaml\nmodel_families: [transformer]\n", encoding="utf-8")
+    config = load_config(path)
+    assert config.models is None
+    assert config.model_families == ("transformer",)
+    assert to_serializable_dict(config)["model_families"] == ["transformer"]
+    path.write_text("model_families: [transformer]\n", encoding="utf-8")
+    child = tmp_path / "child.yaml"
+    child.write_text("extends: family.yaml\nmodels: [dmpnn]\n", encoding="utf-8")
+    assert load_config(child).model_families is None
+    child.write_text("extends: family.yaml\nmodel: {name: dmpnn}\n", encoding="utf-8")
+    assert load_config(child).model_families is None
+
+
+@pytest.mark.parametrize("selection", [
+    "model_families: []", "model_families: [typo]",
+    "model_families: [mpnn, mpnn]", "model_families: mpnn",
+    "model: {name: dmpnn}\nmodel_families: [mpnn]",
+])
+def test_invalid_family_configs(tmp_path: Path, selection: str) -> None:
+    from molgnn.config import ConfigError, load_config
+
+    path = tmp_path / "invalid.yaml"
+    path.write_text(selection, encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+def test_family_selection_happens_before_dataset_preparation(tmp_path: Path, monkeypatch) -> None:
+    from molgnn.config import load_config
+    from molgnn.runner import run_benchmark
+
+    path = tmp_path / "empty.yaml"
+    path.write_text("models: [dmpnn]\nmodel_families: [transformer]\n", encoding="utf-8")
+    monkeypatch.setattr("molgnn.runner._prepare_shared_dataset", lambda *a, **kw: pytest.fail("data loaded before selection"))
+    with pytest.raises(RegistryError, match="no models match"):
+        run_benchmark(load_config(path))
+
+
+def test_train_rejects_family_config_before_data(tmp_path: Path, monkeypatch) -> None:
+    from molgnn.config import load_config
+    from molgnn.runner import RunnerError, run_experiments
+
+    path = tmp_path / "family.yaml"
+    path.write_text("model_families: [hierarchical]\n", encoding="utf-8")
+    monkeypatch.setattr("molgnn.runner._prepare_shared_dataset", lambda *a, **kw: pytest.fail("data loaded"))
+    with pytest.raises(RunnerError, match="requires benchmark"):
+        run_experiments(load_config(path))
 
 
 def test_builtin_registration_and_context_injection() -> None:

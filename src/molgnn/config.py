@@ -90,6 +90,7 @@ class ResolvedConfig:
     task: TaskConfig
     models: tuple[str, ...] | None
     model_overrides: Mapping[str, ModelOverrideConfig]
+    model_families: tuple[str, ...] | None = None
 
     @property
     def num_targets(self) -> int:
@@ -136,7 +137,7 @@ _MODEL_OVERRIDE_KEYS = frozenset({"parameters", "training"})
 _CONTEXT_PARAMETER_KEYS = frozenset(
     {"atom_dim", "bond_dim", "num_targets", "feature_schema_version"}
 )
-_TOP_LEVEL_KEYS = frozenset({"extends", "models", "model_overrides", *_SECTION_KEYS})
+_TOP_LEVEL_KEYS = frozenset({"extends", "models", "model_families", "model_overrides", *_SECTION_KEYS})
 
 _DEFAULT_MODEL: dict[str, object] = {"name": "gcn_baseline", "parameters": {}}
 
@@ -227,6 +228,13 @@ def _validate_raw_mapping(raw: Mapping[str, Any], *, source: Path) -> None:
             _validate_section_keys(value, section=section, source=source)
     if "models" in raw and raw["models"] is not None:
         _strings(raw["models"], field="models")
+    if "model_families" in raw and raw["model_families"] is not None:
+        from .taxonomy import MODEL_FAMILIES
+
+        families = _strings(raw["model_families"], field="model_families")
+        unknown = set(families) - set(MODEL_FAMILIES)
+        if unknown:
+            raise ConfigError(f"unknown model family: {', '.join(sorted(unknown))}")
     if "model_overrides" in raw:
         _validate_raw_model_overrides(raw["model_overrides"], source=source)
 
@@ -273,6 +281,16 @@ def _merge_raw(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str
         merged.pop("model_overrides", None)
     if "models" in override:
         merged["models"] = copy.deepcopy(override["models"])
+        if "model_families" not in override:
+            merged.pop("model_families", None)
+    if "model_families" in override:
+        merged["model_families"] = copy.deepcopy(override["model_families"])
+        if "model" not in override:
+            merged.pop("model", None)
+        if "models" not in override:
+            merged.pop("models", None)
+    if "model" in override and "model_families" not in override:
+        merged.pop("model_families", None)
     if "model_overrides" in override:
         merged["model_overrides"] = _merge_model_overrides(
             merged.get("model_overrides", {}), override["model_overrides"]
@@ -545,12 +563,18 @@ def load_config(path: Path) -> ResolvedConfig:
     task_raw = _required_mapping(raw, "task")
 
     configured_models = raw.get("models")
+    model_families = (
+        None if raw.get("model_families") is None
+        else _strings(raw["model_families"], field="model_families")
+    )
     models = (
         None
         if configured_models is None
         else _strings(configured_models, field="models")
     )
     legacy_model = _legacy_model(raw)
+    if legacy_model is not None and model_families is not None:
+        raise ConfigError("legacy 'model' cannot be combined with 'model_families'")
     raw_model_overrides = raw.get("model_overrides", {})
     if legacy_model is not None and "models" in raw:
         raise ConfigError("legacy 'model' cannot be combined with 'models'")
@@ -712,6 +736,7 @@ def load_config(path: Path) -> ResolvedConfig:
         task=task,
         models=models,
         model_overrides=model_overrides,
+        model_families=model_families,
     )
 
 

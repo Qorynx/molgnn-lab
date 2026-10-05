@@ -4,6 +4,10 @@
 networks on molecular data. Experiments are configured with YAML files and run
 from the `molgnn` command-line interface.
 
+For a detailed Vietnamese walkthrough, see [guide.pdf](output/pdf/guide.pdf)
+(22 pages: setup, data, YAML, model-family selection, geometry, checkpoints,
+results, troubleshooting, and the built-in model catalog).
+
 ## Requirements
 
 - Python 3.11
@@ -56,6 +60,59 @@ Binary classification targets should be `0` or `1`. If your column names or
 file location are different, update the `data` section in the YAML config.
 
 ## Run an experiment
+
+### Select a model family for benchmarks
+
+Models have overlapping family labels and four descriptive taxonomy axes:
+propagation, structure, representation, and interaction scope. Inspect them:
+
+```bash
+molgnn list-families
+molgnn list-models --families transformer --format json
+molgnn describe-model --model graphmvp --format json
+```
+
+Available families: `mpnn`, `transformer`, `attention`, `pretrained`,
+`geometric`, `equivariant`, `hierarchical`, `multiview`, `convolution`.
+`mpnn` is broad (including graph convolution and local equivariant attention),
+not just the model named `mpnn`. `attention` also includes non-transformer
+attention and attention readout/fusion. `pretrained` means method lineage;
+it does **not** load weights. Geometric/pretraining-view labels do not override
+runtime geometry contracts (e.g. GraphMVP and 3D Infomax downstream use 2D).
+
+Preview selection without loading datasets, then run:
+
+```bash
+molgnn benchmark --config configs/example.yaml --families transformer --dry-run
+molgnn benchmark --config configs/example.yaml --families transformer
+molgnn moleculenet-smoke --families hierarchical --epochs 1 --device cpu
+```
+
+CLI `--families` replaces the config's model/family selection and keeps only
+matching per-model overrides. Multiple families use union, with no duplicates.
+Defaults and training sizes are unchanged; selecting a family does not make
+large models lightweight. The reference `gcn_baseline` remains excluded from
+automatic benchmarks but can be explicitly selected by name.
+
+Alternatively use this top-level YAML selection (remove the legacy `model`
+section; use the `benchmark`, not `train`, command):
+
+```yaml
+model_families: [transformer]
+# Optional candidate subset: intersection with the family union.
+models: [graphormer, gpspp, grover]
+model_overrides:
+  graphormer:
+    parameters:
+      hidden_dim: 64
+```
+
+Unknown families or an empty match fail before dataset preparation. In YAML,
+inactive per-model overrides are errors, including in `--dry-run`. `extends`
+replaces an inherited selection when a child supplies a new `model`, `models`,
+or `model_families`; supply both `models` and `model_families` in the child to
+request their intersection. The four-axis labels follow the supplied taxonomy
+with notes for local adaptations; they do not change model implementations.
 
 The included example uses a GCN for regression. First, check its config:
 

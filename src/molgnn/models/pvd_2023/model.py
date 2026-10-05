@@ -67,8 +67,8 @@ class TorchMDETEncoder(nn.Module):
             raise ValueError("cutoffs must satisfy 0 <= lower < upper")
         if distance_influence not in {"keys", "values", "both", "none"}:
             raise ValueError("unsupported distance_influence")
-        if vector_layer_norm not in {None, "whitened"}:
-            raise ValueError("vector_layer_norm must be None or 'whitened'")
+        if vector_layer_norm not in {None, "whitened", "whitened_source"}:
+            raise ValueError("vector_layer_norm must be None, 'whitened' or 'whitened_source'")
 
         self.hidden_channels = hidden_channels
         self.num_layers = num_layers
@@ -113,8 +113,8 @@ class TorchMDETEncoder(nn.Module):
         )
         self.out_norm = nn.LayerNorm(hidden_channels)
         self.out_norm_vec = (
-            EquivariantLayerNorm(hidden_channels)
-            if vector_layer_norm == "whitened"
+            EquivariantLayerNorm(hidden_channels, source_compatible=vector_layer_norm == "whitened_source")
+            if vector_layer_norm in {"whitened", "whitened_source"}
             else None
         )
         self.reset_parameters()

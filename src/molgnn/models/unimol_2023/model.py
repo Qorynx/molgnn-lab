@@ -192,7 +192,7 @@ class UniMol(BaseMolecularModel):
         attn_bias = self._get_dist_features(pos_dense, bsz, N, self.num_heads)
         # Encoder: [bsz, N, embed_dim].  The updated pair representation is
         # unused in the supervised fine-tuning path.
-        h, _ = self.encoder(h, attn_bias)
+        h, _ = self.encoder(h, attn_bias, key_padding_mask=~mask)
         # [CLS] token at index 0 of every graph.
         cls_repr = h[:, 0, :]
         return self.head(cls_repr)

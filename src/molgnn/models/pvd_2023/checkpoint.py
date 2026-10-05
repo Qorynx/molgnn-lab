@@ -206,6 +206,7 @@ def load_pvd_pretrained(
         "variant": resolved_variant,
         "tensor_count": tensor_count,
         "noise_head_loaded": include_noise_head,
+        "normalization_profile": getattr(encoder, "vector_layer_norm", None),
     }
 
 
@@ -224,6 +225,7 @@ def load_pvd_pretrainer(pretrainer: nn.Module, path: str | Path) -> dict[str, ob
         "tensor_count": encoder_count + noise_count + norm_count,
         "noise_head_loaded": True,
         "normalizer_loaded": True,
+        "normalization_profile": model.encoder.vector_layer_norm,
     }
 
 

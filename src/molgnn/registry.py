@@ -11,6 +11,8 @@ from typing import Literal, TypeVar
 
 from torch import Tensor, nn
 
+from .taxonomy import MODEL_FAMILIES, ModelTaxonomy
+
 
 class RegistryError(ValueError):
     """Raised when a model cannot be registered or built."""
@@ -54,6 +56,7 @@ class ModelSpec:
     geometry_role: GeometryRole = "none"
     benchmark_enabled: bool = True
     benchmark_order: int = 0
+    taxonomy: ModelTaxonomy | None = None
 
 
 _REGISTRY: dict[str, ModelSpec] = {}
@@ -76,9 +79,12 @@ def register_model(
     geometry_role: GeometryRole = "none",
     benchmark_enabled: bool = True,
     benchmark_order: int = 0,
+    taxonomy: ModelTaxonomy | None = None,
 ) -> Callable[[_T], _T]:
     """Return a decorator registering one architecture under ``name``."""
     clean_name = _validate_name(name)
+    if taxonomy is not None and not isinstance(taxonomy, ModelTaxonomy):
+        raise RegistryError("taxonomy must be a ModelTaxonomy or None")
     fields = tuple(_validate_name(field) for field in required_batch_fields)
     if len(set(fields)) != len(fields):
         raise RegistryError("required_batch_fields must not contain duplicates")
@@ -150,6 +156,7 @@ def register_model(
             geometry_role=geometry_role,
             benchmark_enabled=benchmark_enabled,
             benchmark_order=benchmark_order,
+            taxonomy=taxonomy,
         )
         resolve_model_parameters(spec, {}, BuildContext(1, 1, 1))
         _REGISTRY[clean_name] = spec
@@ -173,18 +180,37 @@ def benchmark_models() -> tuple[ModelSpec, ...]:
     )
 
 
-def resolve_benchmark_models(names: Sequence[str] | None) -> tuple[ModelSpec, ...]:
-    """Resolve an explicit ordered subset or all benchmark-enabled models."""
+def resolve_benchmark_models(
+    names: Sequence[str] | None, *, families: Sequence[str] | None = None,
+) -> tuple[ModelSpec, ...]:
+    """Union families, intersect with names; never fall back on an empty match."""
     if names is None:
-        return benchmark_models()
-    if isinstance(names, (str, bytes)) or not isinstance(names, Sequence):
-        raise RegistryError("model selection must be a non-empty sequence of names")
-    clean_names = tuple(_validate_name(name) for name in names)
-    if not clean_names:
-        raise RegistryError("model selection must not be empty")
-    if len(set(clean_names)) != len(clean_names):
-        raise RegistryError("model selection must not contain duplicates")
-    return tuple(get_model_spec(name) for name in clean_names)
+        specs = benchmark_models()
+    else:
+        if isinstance(names, (str, bytes)) or not isinstance(names, Sequence):
+            raise RegistryError("model selection must be a non-empty sequence of names")
+        clean_names = tuple(_validate_name(name) for name in names)
+        if not clean_names:
+            raise RegistryError("model selection must not be empty")
+        if len(set(clean_names)) != len(clean_names):
+            raise RegistryError("model selection must not contain duplicates")
+        specs = tuple(get_model_spec(name) for name in clean_names)
+    if families is None:
+        return specs
+    if isinstance(families, (str, bytes)) or not isinstance(families, Sequence):
+        raise RegistryError("family selection must be a non-empty sequence")
+    selected = tuple(_validate_name(family) for family in families)
+    if not selected or len(selected) != len(set(selected)):
+        raise RegistryError("family selection must be non-empty without duplicates")
+    unknown = set(selected) - set(MODEL_FAMILIES)
+    if unknown:
+        raise RegistryError(f"unknown model family: {', '.join(sorted(unknown))}. "
+                            f"Available families: {', '.join(MODEL_FAMILIES)}")
+    matches = tuple(spec for spec in specs if spec.taxonomy is not None
+                    and set(selected).intersection(spec.taxonomy.families))
+    if not matches:
+        raise RegistryError("no models match the requested family selection")
+    return matches
 
 
 def get_model_spec(name: str) -> ModelSpec:

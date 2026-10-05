@@ -11,7 +11,7 @@ The pair bias is produced by a Gaussian RBF over pairwise distances
 (:class:`GaussianLayer`) projected to one value per attention head
 (:class:`NonLinearHead`).  Each :class:`TransformerEncoderLayer` adds the
 running pair representation to the attention logits and returns its own
-attention weights, which :class:`TransformerEncoderWithPair` accumulates
+raw attention logits, which :class:`TransformerEncoderWithPair` threads
 into the updated pair representation.
 """
 
@@ -21,6 +21,7 @@ import math
 
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as F
 
 # Upstream Uni-Mol uses GELU in the FFN; hard-code it to match.
 _ACTIVATION = nn.GELU
@@ -138,38 +139,51 @@ class TransformerEncoderLayer(nn.Module):
         attn_bias: Tensor,
         key_padding_mask: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
-        """Return ``(x, attn_weights)``.
+        """Return node states and raw per-head logits, including pair bias.
 
         ``attn_bias`` is the additive pair bias ``[bsz*num_heads, N, N]``
-        added to the attention logits.  ``attn_weights`` are the per-head
-        post-softmax attention probabilities ``[bsz*num_heads, N, N]``.
+        added before softmax. Returned logits have the same layout;
+        probabilities are used only for value aggregation.
         """
 
         x_norm = self.self_attn_layer_norm(x)
-        attn_output, attn_weights = self.self_attn(
-            x_norm,
-            x_norm,
-            x_norm,
-            attn_mask=attn_bias,
-            key_padding_mask=key_padding_mask,
-            need_weights=True,
-            average_attn_weights=False,
+        bsz, length, width = x.shape
+        heads = self.attention_heads
+        head_dim = width // heads
+        q, k, v = F.linear(
+            x_norm, self.self_attn.in_proj_weight, self.self_attn.in_proj_bias
+        ).chunk(3, dim=-1)
+        q, k, v = (
+            value.reshape(bsz, length, heads, head_dim).transpose(1, 2)
+            for value in (q, k, v)
         )
-        attn_output = self.attn_dropout(attn_output)
+        logits = (q * head_dim**-0.5) @ k.transpose(-1, -2)
+        logits = logits + attn_bias.reshape(bsz, heads, length, length)
+        if key_padding_mask is not None:
+            if key_padding_mask.shape != (bsz, length) or key_padding_mask.dtype != torch.bool:
+                raise ValueError("key_padding_mask must be bool [B, N]")
+            if bool(key_padding_mask.all(dim=1).any()):
+                raise ValueError("each graph must contain at least one real token")
+            logits = logits.masked_fill(key_padding_mask[:, None, None, :], -torch.inf)
+        probabilities = F.dropout(
+            torch.softmax(logits, dim=-1), self.self_attn.dropout, self.training
+        )
+        attn_output = (probabilities @ v).transpose(1, 2).reshape(bsz, length, width)
+        attn_output = self.dropout(self.self_attn.out_proj(attn_output))
         x = x + attn_output
 
         x_norm = self.final_layer_norm(x)
         ffn = self.fc2(self.act_dropout(self.activation(self.fc1(x_norm))))
         x = x + self.dropout(ffn)
-        return x, attn_weights
+        return x, logits.reshape(bsz * heads, length, length)
 
 
 class TransformerEncoderWithPair(nn.Module):
     """Stack of pre-LN encoder layers threading an additive pair bias.
 
     Each layer receives the running pair bias (initial RBF bias plus the
-    accumulated attention weights from previous layers) and returns its own
-    attention weights, which are accumulated into the pair representation.
+    accumulated raw QK logits from previous layers) and returns the updated
+    raw logits as the next pair bias, without adding the bias twice.
     """
 
     def __init__(
@@ -203,26 +217,31 @@ class TransformerEncoderWithPair(nn.Module):
             ]
         )
 
-    def forward(self, x: Tensor, pair_bias: Tensor) -> tuple[Tensor, Tensor]:
+    def forward(
+        self, x: Tensor, pair_bias: Tensor, key_padding_mask: Tensor | None = None
+    ) -> tuple[Tensor, Tensor]:
         """Return ``(x, pair_re)``.
 
         ``pair_bias`` is ``[bsz*num_heads, N, N]``; ``pair_re`` accumulates
-        the per-layer attention weights into the updated pair representation.
+        the per-layer QK logits into the pair delta, excluding the input bias.
         """
 
         bsz, seq_len, _ = x.shape
         num_heads = self.attention_heads
-        # Accumulator starts as a zero bias in the same layout as pair_bias.
-        pair_re = torch.zeros_like(pair_bias)
+        # Thread total logits as in the official encoder; return the delta.
+        running_pair = pair_bias
         for layer in self.layers:
-            x, attn = layer(x, pair_bias + pair_re)
-            # attn is [bsz*num_heads, N, N]; fold it back into the running
-            # pair representation (per-head view documents the structure).
-            pair_re = pair_re + attn.view(bsz, num_heads, seq_len, seq_len).reshape(
-                pair_bias.shape
-            )
+            x, running_pair = layer(x, running_pair, key_padding_mask)
+        pair_re = running_pair - pair_bias
+        if key_padding_mask is not None:
+            invalid_pairs = key_padding_mask[:, None, :, None] | key_padding_mask[:, None, None, :]
+            pair_re = pair_re.reshape(bsz, num_heads, seq_len, seq_len).masked_fill(
+                invalid_pairs, 0
+            ).reshape(pair_bias.shape)
         if self.final_layer_norm is not None:
             x = self.final_layer_norm(x)
+        if key_padding_mask is not None:
+            x = x.masked_fill(key_padding_mask.unsqueeze(-1), 0)
         return x, pair_re
 
 

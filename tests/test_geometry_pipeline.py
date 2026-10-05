@@ -112,6 +112,7 @@ def test_builtin_geometry_contracts_and_single_generator_location() -> None:
         "painn",
         "schnet",
         "visnet",
+        "unimol",
     }
     assert {
         name
@@ -120,6 +121,8 @@ def test_builtin_geometry_contracts_and_single_generator_location() -> None:
     } == required
     assert get_model_spec("potentialnet").geometry_requirement == "optional"
     assert get_model_spec("potentialnet").geometry_role == "hybrid"
+    assert get_model_spec("transformer_m").geometry_requirement == "optional"
+    assert get_model_spec("transformer_m").default_parameters["channel_policy"] == "2d"
 
     transform_root = Path(__file__).parents[1] / "src" / "molgnn" / "transforms"
     for path in transform_root.glob("*.py"):

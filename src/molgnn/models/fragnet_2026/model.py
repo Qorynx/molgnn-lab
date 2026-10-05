@@ -369,6 +369,11 @@ class FragNet(BaseMolecularModel):
         # bond-graph is empty (no inter-bond edges means num_nodes == 0).
         if edge_index.shape[1] and edge_index_bonds_graph.shape[1]:
             bond_graph_batch = graph_batch[edge_index[0]]
+            # Bondless molecules leave gaps in molecule IDs. Relabel only
+            # this auxiliary validation view, preserving cross-graph checks.
+            _, bond_graph_batch = torch.unique(
+                bond_graph_batch, sorted=True, return_inverse=True
+            )
             validate_batched_molecular_graph(
                 edge_index_bonds_graph,
                 bond_graph_batch,

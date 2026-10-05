@@ -66,6 +66,125 @@ from molgnn.transforms import (
 from molgnn.transforms.dgt import pairwise_random_walk_landing_probs
 
 
+@pytest.mark.parametrize("name", ["unimol", "fragnet"])
+def test_mixed_batch_predictions_and_backward_are_independent(name: str) -> None:
+    from molgnn.geometry import ensure_sample_geometry
+    from molgnn.moleculenet_smoke import SMOKE_MODEL_PARAMETERS
+    from molgnn.registry import BuildContext, build_model, get_model_spec
+    from molgnn.transforms import get_graph_transform, register_builtin_transforms
+
+    register_builtin_models()
+    register_builtin_transforms()
+    torch.manual_seed(23)
+    transform = get_graph_transform(get_model_spec(name).graph_transform_name)
+    samples = []
+    for i, smiles in enumerate(("CCO", "CC(=O)Nc1ccc(O)cc1", "C.C")):
+        sample = featurize_smiles(smiles, targets=[0.0, 1.0], target_mask=[True, True], sample_id=i)
+        sample, _ = ensure_sample_geometry(sample)
+        samples.append(transform(sample))
+    model = build_model(name, SMOKE_MODEL_PARAMETERS[name], BuildContext(153, 14, 2)).eval()
+    individual = torch.cat([model(Batch.from_data_list([s])) for s in samples])
+    combined = model(Batch.from_data_list(samples))
+    reversed_output = model(Batch.from_data_list(list(reversed(samples)))).flip(0)
+    torch.testing.assert_close(combined, individual, atol=2e-6, rtol=2e-5)
+    torch.testing.assert_close(reversed_output, individual, atol=2e-6, rtol=2e-5)
+    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+    combined.square().mean().backward()
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+    optimizer.step()
+
+
+def test_unimol_pair_logits_match_reference_and_mask_padding() -> None:
+    from molgnn.models.unimol_2023.layers import TransformerEncoderWithPair
+
+    torch.manual_seed(19)
+    encoder = TransformerEncoderWithPair(8, 16, 2, 2, dropout=0, attention_dropout=0).eval()
+    x = torch.randn(2, 4, 8, requires_grad=True)
+    bias = torch.randn(4, 4, 4, requires_grad=True)
+    padding = torch.tensor([[False, False, True, True], [False, False, False, False]])
+    values = x
+    expected = bias
+    for layer in encoder.layers:
+        prior = expected
+        normalized = layer.self_attn_layer_norm(values)
+        q, k, _ = torch.nn.functional.linear(
+            normalized, layer.self_attn.in_proj_weight, layer.self_attn.in_proj_bias
+        ).chunk(3, dim=-1)
+        q = q.reshape(2, 4, 2, 4).transpose(1, 2)
+        k = k.reshape(2, 4, 2, 4).transpose(1, 2)
+        raw = ((q * 0.5) @ k.transpose(-1, -2)).reshape(4, 4, 4)
+        expected = (expected + raw).reshape(2, 2, 4, 4).masked_fill(
+            padding[:, None, None, :], -torch.inf
+        ).reshape(4, 4, 4)
+        attention_mask = prior.reshape(2, 2, 4, 4).masked_fill(
+            padding[:, None, None, :], -torch.inf
+        ).reshape(4, 4, 4)
+        attention, _ = layer.self_attn(normalized, normalized, normalized, attn_mask=attention_mask)
+        values = values + attention
+        values = values + layer.fc2(layer.activation(layer.fc1(layer.final_layer_norm(values))))
+    expected_delta = (expected - bias).reshape(2, 2, 4, 4).masked_fill(
+        padding[:, None, :, None] | padding[:, None, None, :], 0
+    ).reshape(4, 4, 4)
+    output, delta = encoder(x, bias, key_padding_mask=padding)
+    torch.testing.assert_close(delta, expected_delta)
+    torch.testing.assert_close(output[~padding], encoder.final_layer_norm(values)[~padding])
+    assert not output[padding].count_nonzero()
+    (output.square().mean() + delta.square().mean()).backward()
+    assert torch.isfinite(x.grad).all() and torch.isfinite(bias.grad).all()
+
+
+def test_transformer_m_explicit_channel_policy_ignores_incidental_geometry() -> None:
+    from molgnn.models.transformer_m_2023 import TransformerM
+    from molgnn.transforms.transformer_m import add_transformer_m_inputs
+
+    sample = add_transformer_m_inputs(featurize_smiles("CCO", targets=[0.0], target_mask=[True], sample_id=0))
+    batch = Batch.from_data_list([sample])
+    model = TransformerM(hidden_dim=16, num_layers=1, num_heads=2, ffn_dim=32, dropout=0).eval()
+    original = model(batch)
+    batch.pos = torch.randn(batch.x.shape[0], 3, requires_grad=True)
+    torch.testing.assert_close(model(batch), original, rtol=0, atol=0)
+    model.channel_policy = "hybrid"
+    hybrid = model(batch)
+    assert torch.isfinite(hybrid).all()
+    hybrid.square().mean().backward()
+    assert batch.pos.grad is not None and torch.isfinite(batch.pos.grad).all()
+    del batch.pos
+    with pytest.raises(ValueError, match="requires batch.pos"):
+        model(batch)
+
+
+@pytest.mark.parametrize("rank", [0, 1, 3])
+def test_pvd_isotropic_whitening_rotation_and_degenerate_gradients(rank: int) -> None:
+    from molgnn.models.pvd_2023.layers import EquivariantLayerNorm
+
+    torch.manual_seed(13)
+    value = torch.randn(4, 3, 8, dtype=torch.float64)
+    value[:, rank:, :] = 0
+    value.requires_grad_()
+    rotation, _ = torch.linalg.qr(torch.randn(3, 3, dtype=torch.float64))
+    norm = EquivariantLayerNorm(8).double()
+    output = norm(value)
+    rotated = norm(rotation @ value)
+    torch.testing.assert_close(rotated, rotation @ output, atol=1e-8, rtol=1e-8)
+    (output * torch.randn_like(output)).sum().backward()
+    assert torch.isfinite(value.grad).all()
+    assert torch.autograd.gradcheck(norm, (value.detach().requires_grad_(),), atol=1e-4)
+
+
+def test_pvd_corrected_model_rotates_scalar_and_vector_predictions() -> None:
+    from molgnn.models.pvd_2023 import PVDTorchMDET
+
+    torch.manual_seed(4)
+    sample = _pvd_sample(torch.tensor([6, 8, 1, 7]), torch.randn(4, 3), 0)
+    batch = Batch.from_data_list([sample])
+    model = PVDTorchMDET(atom_dim=1, bond_dim=1, num_targets=2, hidden_channels=8,
+                        num_layers=2, num_rbf=6, num_heads=2).eval()
+    rotation, _ = torch.linalg.qr(torch.randn(3, 3))
+    rotated = batch.clone()
+    rotated.pos = batch.pos @ rotation.T
+    torch.testing.assert_close(model(rotated), model(batch), atol=2e-6, rtol=2e-5)
+    torch.testing.assert_close(model.predict_noise(rotated), model.predict_noise(batch) @ rotation.T,
+                               atol=3e-6, rtol=2e-5)
 def test_chemrl_gem_encoder_has_official_tensor_schema() -> None:
     encoder = ChemRLGEMEncoder()
     state = encoder.state_dict()
@@ -1437,6 +1556,7 @@ def test_pvd_torchmd_et_matches_official_source_golden_and_symmetries() -> None:
         num_layers=2,
         num_rbf=6,
         num_heads=2,
+        vector_layer_norm="whitened_source",
     ).eval()
     with torch.no_grad():
         prediction = model(batch)

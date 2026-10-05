@@ -137,7 +137,7 @@ def run_benchmark(
     """
     register_builtin_models()
     register_builtin_transforms()
-    specs = resolve_benchmark_models(config.models)
+    specs = resolve_benchmark_models(config.models, families=config.model_families)
     _validate_selected_overrides(config, specs)
     shared = _prepare_shared_dataset(config, featurizer=featurizer)
     shared = _prepare_shared_geometry(shared, specs)
@@ -285,6 +285,8 @@ def _run_legacy_experiments(
 ) -> tuple[Path, ...]:
     register_builtin_models()
     register_builtin_transforms()
+    if config.model_families is not None:
+        raise RunnerError("model_families requires benchmark, not the single-model train command")
     shared = _prepare_shared_dataset(
         config,
         featurizer=featurizer,

@@ -6,7 +6,9 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from . import __version__
@@ -59,6 +61,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--config", required=True, help="Path to YAML config."
     )
     benchmark_parser.set_defaults(handler=_benchmark)
+    benchmark_parser.add_argument("--families", nargs="+", help="Override model selection by family (union).")
+    benchmark_parser.add_argument("--dry-run", action="store_true", help="Show selected models without loading data or training.")
+
+    list_parser = subparsers.add_parser("list-models", help="List models and their taxonomy labels.")
+    list_parser.add_argument("--families", nargs="+")
+    list_parser.add_argument("--format", dest="output_format", choices=("text", "json"), default="text")
+    list_parser.set_defaults(handler=_list_models)
+
+    families_parser = subparsers.add_parser("list-families", help="List overlapping architecture families.")
+    families_parser.set_defaults(handler=_list_families)
 
     describe_parser = subparsers.add_parser(
         "describe-model",
@@ -80,7 +92,9 @@ def build_parser() -> argparse.ArgumentParser:
         "moleculenet-smoke",
         help="Run the lightweight compatibility matrix for MoleculeNet schemas.",
     )
-    smoke_parser.add_argument("--models", nargs="+", required=True)
+    smoke_selection = smoke_parser.add_mutually_exclusive_group(required=True)
+    smoke_selection.add_argument("--models", nargs="+")
+    smoke_selection.add_argument("--families", nargs="+")
     smoke_parser.add_argument("--epochs", type=int, default=1)
     smoke_parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
     smoke_parser.add_argument("--output-dir", default="runs/moleculenet_smoke")
@@ -137,13 +151,32 @@ def _benchmark(args: argparse.Namespace) -> int:
     """Load one multi-model config and run its benchmark lifecycle."""
 
     from .config import ConfigError, load_config
-    from .runner import run_benchmark
+    from .models.registration import register_builtin_models
+    from .registry import resolve_benchmark_models
+    from .runner import _validate_selected_overrides, run_benchmark
 
     config_path = Path(args.config)
     if not config_path.exists():
         return _missing_config(args, command="Benchmark")
     try:
-        result = run_benchmark(load_config(config_path))
+        config = load_config(config_path)
+        register_builtin_models()
+        if args.families is not None:
+            specs = resolve_benchmark_models(None, families=args.families)
+            selected = {spec.name for spec in specs}
+            config = replace(config, models=None, model_families=tuple(args.families),
+                             model_overrides=MappingProxyType({
+                                 name: override for name, override in config.model_overrides.items()
+                                 if name in selected
+                             }))
+        else:
+            specs = resolve_benchmark_models(config.models, families=config.model_families)
+        _validate_selected_overrides(config, specs)
+        if args.dry_run:
+            print(json.dumps({"families": config.model_families,
+                              "models": [spec.name for spec in specs]}, indent=2))
+            return 0
+        result = run_benchmark(config)
     except (ConfigError, ValueError, RuntimeError, OSError) as exc:
         print(f"Benchmark error: {exc}", file=sys.stderr)
         return 2
@@ -206,11 +239,18 @@ def _moleculenet_smoke(args: argparse.Namespace) -> int:
     from .moleculenet_smoke import MoleculeNetSmokeError, run_moleculenet_smoke
 
     try:
+        model_names = args.models
+        if args.families is not None:
+            from .models.registration import register_builtin_models
+            from .registry import resolve_benchmark_models
+
+            register_builtin_models()
+            model_names = [spec.name for spec in resolve_benchmark_models(None, families=args.families)]
         result = run_moleculenet_smoke(
             args.output_dir,
             epochs=args.epochs,
             device=args.device,
-            model_names=args.models,
+            model_names=model_names,
         )
     except (MoleculeNetSmokeError, ValueError, RuntimeError, OSError) as exc:
         print(f"MoleculeNet smoke error: {exc}", file=sys.stderr)
@@ -219,6 +259,32 @@ def _moleculenet_smoke(args: argparse.Namespace) -> int:
     print(f"Report: {result.report_path}")
     print(f"Summary: {result.summary_path}")
     return 1 if result.failed else 0
+
+
+def _list_families(args: argparse.Namespace) -> int:
+    from .taxonomy import MODEL_FAMILIES
+
+    print("\n".join(MODEL_FAMILIES))
+    return 0
+
+
+def _list_models(args: argparse.Namespace) -> int:
+    from .models.registration import register_builtin_models
+    from .registry import RegistryError, available_models, resolve_benchmark_models
+
+    try:
+        register_builtin_models()
+        specs = resolve_benchmark_models(available_models(), families=args.families)
+    except RegistryError as exc:
+        print(f"Model selection error: {exc}", file=sys.stderr)
+        return 2
+    if args.output_format == "json":
+        print(json.dumps([_runtime_model_contract(spec) for spec in specs], indent=2))
+    else:
+        for spec in specs:
+            labels = ", ".join(spec.taxonomy.families) if spec.taxonomy else "UNKNOWN"
+            print(f"{spec.name}: {labels}")
+    return 0
 
 
 def _runtime_model_contract(spec: ModelSpec) -> dict[str, object]:
@@ -233,6 +299,7 @@ def _runtime_model_contract(spec: ModelSpec) -> dict[str, object]:
         "geometry_role": spec.geometry_role,
         "benchmark_enabled": spec.benchmark_enabled,
         "benchmark_order": spec.benchmark_order,
+        "taxonomy": spec.taxonomy.as_dict() if spec.taxonomy else None,
     }
 
 
@@ -259,6 +326,12 @@ def _format_model_description(description: dict[str, object]) -> str:
         raise TypeError("benchmark_enabled must be a boolean")
     lines.append(f"Benchmark enabled: {str(benchmark_enabled).lower()}")
     lines.append(f"Benchmark order: {description['benchmark_order']}")
+    taxonomy = description["taxonomy"]
+    if isinstance(taxonomy, dict):
+        for axis in ("families", "propagation", "structure", "representation", "scope"):
+            lines.append(f"{axis.title()}: {_format_inline_items(taxonomy[axis])}")
+        if taxonomy["notes"]:
+            lines.append(f"Taxonomy notes: {taxonomy['notes']}")
     return "\n".join(lines)
 
 

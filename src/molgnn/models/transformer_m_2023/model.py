@@ -103,6 +103,7 @@ class TransformerM(BaseMolecularModel):
         num_gaussians: int = 128,
         atom_feature_vocab_sizes: Sequence[int] = ATOM_FEATURE_VOCAB_SIZES,
         mode_prob: Sequence[float] = (0.2, 0.2, 0.6),
+        channel_policy: str = "2d",
     ) -> None:
         super().__init__()
         for value, name in (
@@ -130,6 +131,8 @@ class TransformerM(BaseMolecularModel):
                 "Transformer-M currently requires the canonical categorical feature vocabulary"
             )
         probabilities = _probabilities(mode_prob)
+        if channel_policy not in {"2d", "hybrid"}:
+            raise ValueError("channel_policy must be '2d' or 'hybrid'")
         if max_spatial_pos > UNREACHABLE_SPD:
             raise ValueError("max_spatial_pos must not exceed the audit sentinel")
 
@@ -140,6 +143,7 @@ class TransformerM(BaseMolecularModel):
         self.max_path_length = max_path_length
         self.num_gaussians = num_gaussians
         self.mode_prob = probabilities
+        self.channel_policy = channel_policy
 
         self.atom_embeddings = nn.ModuleList(
             nn.Embedding(size, hidden_dim) for size in vocab_sizes
@@ -315,8 +319,10 @@ class TransformerM(BaseMolecularModel):
         return torch.exp(-0.5 * ((distances.unsqueeze(-1) - self.gaussian_centers) / widths) ** 2)
 
     def _channel_modes(self, has_3d: bool) -> tuple[bool, bool]:
-        if not has_3d:
+        if self.channel_policy == "2d":
             return True, False
+        if not has_3d:
+            raise ValueError("channel_policy='hybrid' requires batch.pos")
         if not self.training:
             return True, True
         draw = float(torch.rand((), device=self.graph_token.device).item())
@@ -388,11 +394,12 @@ class TransformerM(BaseMolecularModel):
         _validate_paths(path_index, path_step, path_type, graph_batch, x.shape[0])
         if any(value.device != x.device for value in values):
             raise ValueError("Transformer-M batch tensors must share the node device")
-        pos = getattr(batch, "pos", None)
+        pos = getattr(batch, "pos", None) if self.channel_policy == "hybrid" else None
         if pos is not None and (
             not isinstance(pos, Tensor)
             or pos.shape != (x.shape[0], 3)
             or pos.dtype != torch.float32
+            or pos.device != x.device
             or not torch.isfinite(pos).all()
         ):
             raise ValueError("batch.pos must have shape [N, 3] and finite float32 values")
