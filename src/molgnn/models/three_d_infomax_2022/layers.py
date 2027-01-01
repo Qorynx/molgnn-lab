@@ -103,7 +103,9 @@ class FCLayer(nn.Module):
         self.linear = nn.Linear(in_dim, out_dim, bias=bias)
         self.dropout = nn.Dropout(p=dropout) if dropout else None
         self.batch_norm = (
-            nn.BatchNorm1d(out_dim, momentum=batch_norm_momentum) if batch_norm else None
+            nn.BatchNorm1d(out_dim, momentum=batch_norm_momentum)
+            if batch_norm
+            else None
         )
         self.activation = _activation(activation)
         nn.init.xavier_uniform_(self.linear.weight, gain=1.0 / in_dim)
@@ -209,14 +211,26 @@ def _segment_statistics(
 
 def _segment_min(messages: Tensor, dst: Tensor, num_nodes: int) -> Tensor:
     result = messages.new_full((num_nodes, messages.shape[1]), float("inf"))
-    result.scatter_reduce_(0, dst.unsqueeze(-1).expand_as(messages), messages, reduce="amin", include_self=True)
+    result.scatter_reduce_(
+        0,
+        dst.unsqueeze(-1).expand_as(messages),
+        messages,
+        reduce="amin",
+        include_self=True,
+    )
     has_messages = torch.bincount(dst, minlength=num_nodes) > 0
     return torch.where(has_messages.unsqueeze(-1), result, torch.zeros_like(result))
 
 
 def _segment_max(messages: Tensor, dst: Tensor, num_nodes: int) -> Tensor:
     result = messages.new_full((num_nodes, messages.shape[1]), float("-inf"))
-    result.scatter_reduce_(0, dst.unsqueeze(-1).expand_as(messages), messages, reduce="amax", include_self=True)
+    result.scatter_reduce_(
+        0,
+        dst.unsqueeze(-1).expand_as(messages),
+        messages,
+        reduce="amax",
+        include_self=True,
+    )
     has_messages = torch.bincount(dst, minlength=num_nodes) > 0
     return torch.where(has_messages.unsqueeze(-1), result, torch.zeros_like(result))
 
@@ -306,7 +320,9 @@ class PNALayer(nn.Module):
             batch_norm_momentum=batch_norm_momentum,
         )
 
-    def forward(self, x: Tensor, edge_index: Tensor, edge_attr: Tensor | None) -> Tensor:
+    def forward(
+        self, x: Tensor, edge_index: Tensor, edge_attr: Tensor | None
+    ) -> Tensor:
         src, dst = edge_index[0], edge_index[1]
         num_nodes = x.shape[0]
         h_in = x
@@ -392,10 +408,16 @@ class PNAGNN(nn.Module):
                     batch_norm_momentum=batch_norm_momentum,
                 )
             )
-        self.atom_encoder = AtomEncoder(emb_dim=hidden_dim, vocab_sizes=atom_vocab_sizes)
-        self.bond_encoder = BondEncoder(emb_dim=hidden_dim, vocab_sizes=bond_vocab_sizes)
+        self.atom_encoder = AtomEncoder(
+            emb_dim=hidden_dim, vocab_sizes=atom_vocab_sizes
+        )
+        self.bond_encoder = BondEncoder(
+            emb_dim=hidden_dim, vocab_sizes=bond_vocab_sizes
+        )
 
-    def forward(self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor | None) -> Tensor:
+    def forward(
+        self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor | None
+    ) -> Tensor:
         x = self.atom_encoder(atom_attr)
         edge_h = self.bond_encoder(bond_attr) if bond_attr is not None else None
         for layer in self.mp_layers:

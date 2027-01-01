@@ -7,8 +7,8 @@ FragNet consumes four coupled graphs per sample:
 * a bond graph whose nodes are the directed edges of the atom graph and whose
   edges connect bonds that share an atom (a line graph),
 * a fragment-bond graph whose nodes are inter-fragment connections and whose
-  edges connect pairs of connections sharing a fragment (mirroring upstream
-  ``get_fragbond``).
+  edges connect pairs of undirected connections sharing a fragment.
+  The EXP1s profile instead uses one node per directed fragment edge.
 
 This module only *derives* the view; the model and its registry wiring are
 added separately.
@@ -24,8 +24,9 @@ from torch_geometric.utils import scatter
 
 from ..data import MolecularData
 from .base import TransformError
+from .native_features import source_molecule
 
-# Canonical bond-type ordering used by the 4-dim bond-type one-hot block of
+# Bond-type order for the four-dimensional one-hot block in
 # the fragment-connection features. Matches the featurizer's BOND_TYPE_VOCAB.
 _BOND_TYPE_ORDER: tuple[Chem.BondType, ...] = (
     Chem.BondType.SINGLE,
@@ -47,7 +48,7 @@ def add_fragnet_inputs(data: MolecularData) -> MolecularData:
     * ``edge_index_bonds_graph`` / ``edge_attr_bonds``: bond (line) graph with
       ``cos(bond angle)`` edge features from the supplied coordinates,
     * ``frag_connection_features`` / ``edge_index_fbonds`` /
-      ``edge_attr_fbonds``: bipartite fragment-connection graph.
+      ``edge_attr_fbonds``: edges between fragment connections.
 
     All produced tensors live on the same device as ``data.x``.
     """
@@ -90,7 +91,7 @@ def add_fragnet_inputs(data: MolecularData) -> MolecularData:
             f"sample {sample} requires finite float32 pos with shape [N, 3]"
         )
 
-    mol = Chem.MolFromSmiles(smiles)
+    mol = source_molecule(data, smiles)
     if mol is None:
         raise TransformError(f"sample {sample} has invalid source SMILES")
     if mol.GetNumAtoms() != x.shape[0]:
@@ -103,7 +104,7 @@ def add_fragnet_inputs(data: MolecularData) -> MolecularData:
     edge_src = edge_index[0]
     edge_dst = edge_index[1]
 
-    # ---- Fragment graph from BRICS connected components. ---------------------
+    # Fragment graph from BRICS connected components.
     cut_bonds = frozenset(
         frozenset(pair) for pair, _labels in BRICS.FindBRICSBonds(mol)
     )
@@ -118,7 +119,7 @@ def add_fragnet_inputs(data: MolecularData) -> MolecularData:
         x_frags = torch.empty((0, x.shape[1]), dtype=torch.float32, device=device)
     frag_batch = torch.zeros(num_fragments, dtype=torch.long, device=device)
 
-    # ---- Fragment-graph edges and fragment-connection graph. -----------------
+    # Fragment-graph edges and fragment-connection graph.
     # Iterate over canonical (min, max) bond pairs once. Each cross-fragment
     # pair yields:
     #   * one fragment-to-fragment bidirectional edge (BeginFrag ↔ EndFrag)
@@ -158,7 +159,7 @@ def add_fragnet_inputs(data: MolecularData) -> MolecularData:
         # fragment-bond-graph. The layer's fragment-graph GAT skips when empty.
         frag_index = torch.empty((2, 0), dtype=torch.long, device=device)
 
-    # ---- Bond (line) graph. --------------------------------------------------
+    # Bond (line) graph.
     # One node per directed edge of the atom graph. Two bond-nodes are linked
     # when they share an atom; for atom i every (source-edge, target-edge) pair
     # incident on i forms one line-graph edge.
@@ -193,7 +194,7 @@ def add_fragnet_inputs(data: MolecularData) -> MolecularData:
         sample=sample,
     )
 
-    # ---- Fragment-connection graph (connection ↔ connection edges). -----------
+    # Fragment-connection graph (connection ↔ connection edges).
     # The upstream builds a graph whose nodes are connections and whose edges
     # connect pairs of connections that share a fragment. For each sharing
     # pair (ie, ke) we emit two directed edges (ie→ke, ke→ie) with the
@@ -209,16 +210,16 @@ def add_fragnet_inputs(data: MolecularData) -> MolecularData:
         fb_src: list[int] = []
         fb_dst: list[int] = []
         fb_attr: list[Tensor] = []
-        for _fragment, conn_ids in fragment_to_connections.items():
-            for i_idx in range(len(conn_ids)):
-                for j_idx in range(len(conn_ids)):
-                    if i_idx == j_idx:
+        for conn_ids in fragment_to_connections.values():
+            for source_index, source in enumerate(conn_ids):
+                for target_index, target in enumerate(conn_ids):
+                    if source_index == target_index:
                         continue
-                    ie, je = conn_ids[i_idx], conn_ids[j_idx]
-                    fb_src.append(ie)
-                    fb_dst.append(je)
+                    fb_src.append(source)
+                    fb_dst.append(target)
                     fb_attr.append(
-                        frag_connection_features[ie] + frag_connection_features[je]
+                        frag_connection_features[source]
+                        + frag_connection_features[target]
                     )
         edge_index_fbonds = torch.tensor(
             [fb_src, fb_dst], dtype=torch.long, device=device

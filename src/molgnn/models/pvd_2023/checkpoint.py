@@ -14,9 +14,7 @@ DEFAULT_CHECKPOINT = CHECKPOINT_DIR / "denoised-pcqm4mv2.weights.pt"
 OFFICIAL_LEGACY_SHA256 = (
     "F6B387BA3632E03D273939257969161B2615A7FBF41E9F514FD25E1B5D345E66"
 )
-CONVERTED_SHA256 = (
-    "76CA33BC4E784D8F4E74F454FEF0562D1D68433D7B3D02BBB53938771207AA5D"
-)
+CONVERTED_SHA256 = "76CA33BC4E784D8F4E74F454FEF0562D1D68433D7B3D02BBB53938771207AA5D"
 
 _EXPECTED_HPARAMETERS: dict[str, object] = {
     "model": "equivariant-transformer",
@@ -55,7 +53,9 @@ def _sha256(path: Path) -> str:
 
 def _safe_load_legacy(path: Path) -> Mapping[str, object]:
     if _sha256(path) != OFFICIAL_LEGACY_SHA256:
-        raise PVDCheckpointError("legacy checkpoint SHA-256 does not match official artifact")
+        raise PVDCheckpointError(
+            "legacy checkpoint SHA-256 does not match official artifact"
+        )
     # Lightning serialized callback state. Placeholder types are allowlisted
     # only so ``weights_only=True`` can reconstruct inert dictionaries; no
     # callback package or arbitrary unpickling is used.
@@ -67,7 +67,9 @@ def _safe_load_legacy(path: Path) -> Mapping[str, object]:
         with torch.serialization.safe_globals((early_stopping, model_checkpoint)):
             payload = torch.load(path, map_location="cpu", weights_only=True)
     except Exception as exc:
-        raise PVDCheckpointError(f"could not safely load legacy checkpoint: {exc}") from exc
+        raise PVDCheckpointError(
+            f"could not safely load legacy checkpoint: {exc}"
+        ) from exc
     if not isinstance(payload, Mapping):
         raise PVDCheckpointError("legacy checkpoint must contain a mapping")
     hyperparameters = payload.get("hyper_parameters")
@@ -83,13 +85,17 @@ def _safe_load_legacy(path: Path) -> Mapping[str, object]:
     return payload
 
 
-def _convert_source_state(source: Mapping[object, object]) -> dict[str, Tensor]:
+def _convert_source_state(
+    source: Mapping[object, object], *, include_property: bool = False
+) -> dict[str, Tensor]:
     converted: dict[str, Tensor] = {}
     for key, value in source.items():
         if not isinstance(key, str) or not isinstance(value, Tensor):
             continue
         if key.startswith("model.representation_model."):
             clean = "encoder." + key.removeprefix("model.representation_model.")
+        elif key.startswith("model.output_model.") and include_property:
+            clean = "property_head." + key.removeprefix("model.output_model.")
         elif key.startswith("model.output_model_noise."):
             clean = "noise_head." + key.removeprefix("model.output_model_noise.")
         elif key.startswith("model.pos_normalizer."):
@@ -110,7 +116,8 @@ def _read_state(path: Path) -> tuple[dict[str, Tensor], dict[str, object]]:
         source = payload.get("state_dict")
         if not isinstance(source, Mapping):
             raise PVDCheckpointError("legacy checkpoint is missing state_dict")
-        return _convert_source_state(source), {
+        return _convert_source_state(source, include_property=True), {
+            "profile": dict(_EXPECTED_HPARAMETERS),
             "format": "official_lightning",
             "source_sha256": OFFICIAL_LEGACY_SHA256,
             "global_step": int(payload.get("global_step", -1)),
@@ -118,24 +125,61 @@ def _read_state(path: Path) -> tuple[dict[str, Tensor], dict[str, object]]:
     try:
         payload = torch.load(path, map_location="cpu", weights_only=True)
     except Exception as exc:
-        raise PVDCheckpointError(f"could not safely load converted checkpoint: {exc}") from exc
+        raise PVDCheckpointError(
+            f"could not safely load converted checkpoint: {exc}"
+        ) from exc
     metadata: dict[str, object] = {"format": "pvd_weight_only"}
     if isinstance(payload, Mapping) and isinstance(payload.get("metadata"), Mapping):
         metadata.update(dict(payload["metadata"]))
     state: object = payload.get("state_dict") if isinstance(payload, Mapping) else None
     if not isinstance(state, Mapping):
         raise PVDCheckpointError("converted checkpoint must contain state_dict")
-    if not all(isinstance(key, str) and isinstance(value, Tensor) for key, value in state.items()):
+    if not all(
+        isinstance(key, str) and isinstance(value, Tensor)
+        for key, value in state.items()
+    ):
         raise PVDCheckpointError("converted state_dict must contain only named tensors")
     return dict(state), metadata
 
 
-def _strict_subset(
+def _validate_profile(encoder: nn.Module, metadata: Mapping[str, object]) -> None:
+    profile = metadata.get("profile")
+    if not isinstance(profile, Mapping):
+        raise PVDCheckpointError("PVD checkpoint lacks a semantic profile")
+    mismatch = {
+        key for key, value in _EXPECTED_HPARAMETERS.items() if profile.get(key) != value
+    }
+    if mismatch:
+        raise PVDCheckpointError(f"Invalid PVD checkpoint profile: {sorted(mismatch)}")
+    actual = {
+        "embedding_dimension": encoder.hidden_channels,
+        "num_heads": encoder.num_heads,
+        "num_layers": encoder.num_layers,
+        "num_rbf": encoder.num_rbf,
+        "trainable_rbf": encoder.trainable_rbf,
+        "neighbor_embedding": encoder.neighbor_embedding is not None,
+        "distance_influence": encoder.distance_influence,
+        "cutoff_lower": encoder.cutoff_lower,
+        "cutoff_upper": encoder.cutoff_upper,
+        "max_z": encoder.max_z,
+        "max_num_neighbors": encoder.max_num_neighbors,
+        "layernorm_on_vec": encoder.vector_layer_norm,
+    }
+    expected = {**profile, "layernorm_on_vec": "whitened_source"}
+    mismatch = {key for key, value in actual.items() if expected[key] != value}
+    if mismatch:
+        raise PVDCheckpointError(
+            f"Model does not match checkpoint semantics: {sorted(mismatch)}. "
+            "The released normalization requires vector_layer_norm='whitened_source'."
+        )
+
+
+def _checked_subset(
     module: nn.Module,
     state: Mapping[str, Tensor],
     *,
     prefix: str,
-) -> int:
+) -> dict[str, Tensor]:
     selected = {
         key.removeprefix(prefix): value
         for key, value in state.items()
@@ -155,8 +199,38 @@ def _strict_subset(
                 f"shape mismatch for {prefix}{key}: "
                 f"source={tuple(value.shape)}, target={tuple(target[key].shape)}"
             )
-    module.load_state_dict(selected, strict=True)
-    return len(selected)
+        if value.dtype != target[key].dtype or not torch.isfinite(value).all():
+            raise PVDCheckpointError(
+                f"invalid dtype or non-finite values for {prefix}{key}"
+            )
+    return selected
+
+
+def _load_components(
+    state: Mapping[str, Tensor], components: Mapping[str, nn.Module]
+) -> int:
+    validated = {
+        name: _checked_subset(module, state, prefix=name + ".")
+        for name, module in components.items()
+    }
+    for name, module in components.items():
+        module.load_state_dict(validated[name], strict=True)
+    return sum(len(tensors) for tensors in validated.values())
+
+
+def load_finetuning_state(model: nn.Module, path: str | Path) -> int:
+    """The README QM9 branch transfers the scalar head as well as the denoising state."""
+    state, metadata = _read_state(Path(path).expanduser().resolve())
+    _validate_profile(model.encoder, metadata)
+    return _load_components(
+        state,
+        {
+            "encoder": model.encoder,
+            "property_head": model.property_head,
+            "noise_head": model.noise_head,
+            "position_normalizer": model.position_normalizer,
+        },
+    )
 
 
 def resolve_pvd_checkpoint(
@@ -187,19 +261,24 @@ def load_pvd_pretrained(
     )
     if path is None:
         return {"variant": "scratch", "tensor_count": 0}
-    if resolved_variant == "pcqm4mv2" and CONVERTED_SHA256 is not None:
-        if _sha256(path) != CONVERTED_SHA256:
-            raise PVDCheckpointError("converted checkpoint SHA-256 mismatch")
+    if (
+        resolved_variant == "pcqm4mv2"
+        and CONVERTED_SHA256 is not None
+        and _sha256(path) != CONVERTED_SHA256
+    ):
+        raise PVDCheckpointError("converted checkpoint SHA-256 mismatch")
     state, metadata = _read_state(path)
     encoder = getattr(model, "encoder", None)
     noise_head = getattr(model, "noise_head", None)
     if not isinstance(encoder, nn.Module):
         raise PVDCheckpointError("target model has no TorchMD-ET encoder")
-    tensor_count = _strict_subset(encoder, state, prefix="encoder.")
+    _validate_profile(encoder, metadata)
+    components = {"encoder": encoder}
     if include_noise_head:
         if not isinstance(noise_head, nn.Module):
             raise PVDCheckpointError("target model has no denoising head")
-        tensor_count += _strict_subset(noise_head, state, prefix="noise_head.")
+        components["noise_head"] = noise_head
+    tensor_count = _load_components(state, components)
     return {
         **metadata,
         "path": str(path),
@@ -216,13 +295,26 @@ def load_pvd_pretrainer(pretrainer: nn.Module, path: str | Path) -> dict[str, ob
     if not isinstance(model, nn.Module) or not isinstance(normalizer, nn.Module):
         raise PVDCheckpointError("target is not a PVD pretrainer")
     state, metadata = _read_state(Path(path).expanduser().resolve())
-    encoder_count = _strict_subset(model.encoder, state, prefix="encoder.")
-    noise_count = _strict_subset(model.noise_head, state, prefix="noise_head.")
-    norm_count = _strict_subset(normalizer, state, prefix="position_normalizer.")
+    _validate_profile(model.encoder, metadata)
+    if (
+        pretrainer.sigma != _EXPECTED_HPARAMETERS["position_noise_scale"]
+        or pretrainer.centering != "source_raw"
+    ):
+        raise PVDCheckpointError(
+            "PVD pretraining requires the source raw noise distribution with sigma=0.04"
+        )
+    count = _load_components(
+        state,
+        {
+            "encoder": model.encoder,
+            "noise_head": model.noise_head,
+            "position_normalizer": normalizer,
+        },
+    )
     return {
         **metadata,
         "path": str(Path(path).expanduser().resolve()),
-        "tensor_count": encoder_count + noise_count + norm_count,
+        "tensor_count": count,
         "noise_head_loaded": True,
         "normalizer_loaded": True,
         "normalization_profile": model.encoder.vector_layer_norm,

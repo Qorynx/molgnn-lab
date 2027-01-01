@@ -39,9 +39,9 @@ class MoleBERTGINConv(MessagePassing):
         )
         self_loop_attr[:, 0] = SELF_LOOP_BOND
         full_edge_attr = torch.cat((edge_attr, self_loop_attr), dim=0).to(torch.long)
-        edge_embedding = self.edge_embedding1(full_edge_attr[:, 0]) + self.edge_embedding2(
-            full_edge_attr[:, 1]
-        )
+        edge_embedding = self.edge_embedding1(
+            full_edge_attr[:, 0]
+        ) + self.edge_embedding2(full_edge_attr[:, 1])
         return self.propagate(edge_index, x=x, edge_attr=edge_embedding)
 
     def message(self, x_j: Tensor, edge_attr: Tensor) -> Tensor:

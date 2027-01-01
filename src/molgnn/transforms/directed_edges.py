@@ -14,16 +14,24 @@ def add_reverse_edge_index(data: MolecularData) -> MolecularData:
 
     edge_index = getattr(data, "edge_index", None)
     edge_attr = getattr(data, "edge_attr", None)
-    if not isinstance(edge_index, Tensor) or edge_index.ndim != 2 or edge_index.shape[0] != 2:
+    if (
+        not isinstance(edge_index, Tensor)
+        or edge_index.ndim != 2
+        or edge_index.shape[0] != 2
+    ):
         raise TransformError(f"sample {_sample_id(data)} has invalid edge_index")
     if not isinstance(edge_attr, Tensor) or edge_attr.ndim != 2:
         raise TransformError(f"sample {_sample_id(data)} has invalid edge_attr")
 
     edge_count = edge_index.shape[1]
     if edge_attr.shape[0] != edge_count:
-        raise TransformError(f"sample {_sample_id(data)} has mismatched edge feature count")
+        raise TransformError(
+            f"sample {_sample_id(data)} has mismatched edge feature count"
+        )
     if edge_count % 2:
-        raise TransformError(f"sample {_sample_id(data)} has odd directed-edge count {edge_count}")
+        raise TransformError(
+            f"sample {_sample_id(data)} has odd directed-edge count {edge_count}"
+        )
 
     reverse = torch.arange(edge_count, dtype=torch.long, device=edge_index.device)
     reverse = reverse.reshape(-1, 2).flip(1).reshape(-1)
@@ -41,8 +49,12 @@ def add_reverse_edge_index(data: MolecularData) -> MolecularData:
             raise TransformError(
                 f"sample {_sample_id(data)} has invalid reverse pair at edges {edge}/{edge + 1}"
             )
-    if not torch.equal(reverse[reverse], torch.arange(edge_count, device=reverse.device)):
-        raise TransformError(f"sample {_sample_id(data)} reverse mapping is not an involution")
+    if not torch.equal(
+        reverse[reverse], torch.arange(edge_count, device=reverse.device)
+    ):
+        raise TransformError(
+            f"sample {_sample_id(data)} reverse mapping is not an involution"
+        )
 
     transformed = data.clone()
     transformed.reverse_edge_index = reverse

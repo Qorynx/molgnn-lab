@@ -11,7 +11,9 @@ from torch_geometric.utils import scatter
 class NTNConv(nn.Module):
     """Neural tensor message passing from the HiGNN reference implementation."""
 
-    def __init__(self, hidden_dim: int, num_slices: int = 2, dropout: float = 0.2) -> None:
+    def __init__(
+        self, hidden_dim: int, num_slices: int = 2, dropout: float = 0.2
+    ) -> None:
         super().__init__()
         _positive_int(hidden_dim, "hidden_dim")
         _positive_int(num_slices, "num_slices")
@@ -91,7 +93,11 @@ def _positive_int(value: int, field: str) -> None:
 
 
 def _dropout(value: float) -> None:
-    if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value < 1:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (float, int))
+        or not 0 <= value < 1
+    ):
         raise ValueError("dropout must be in [0, 1)")
 
 

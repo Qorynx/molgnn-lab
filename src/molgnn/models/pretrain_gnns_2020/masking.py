@@ -17,6 +17,7 @@ Replicates ``OFFICIAL CODE chem/util.py::MaskAtom`` plus the training loop of
 
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 
 import torch
@@ -46,9 +47,13 @@ class AttributeMaskBatch:
         )
 
 
-def _sample_mask_indices(num_atoms: int, rate: float, generator: torch.Generator | None) -> list[int]:
+def _sample_mask_indices(
+    num_atoms: int, rate: float, generator: torch.Generator | random.Random | None
+) -> list[int]:
     sample_size = int(num_atoms * rate + 1)  # official count quirk
     sample_size = min(sample_size, num_atoms)
+    if isinstance(generator, random.Random):
+        return generator.sample(range(num_atoms), sample_size)
     perm = torch.randperm(num_atoms, generator=generator)
     return perm[:sample_size].tolist()
 
@@ -66,10 +71,12 @@ def build_attribute_mask_batch(
     *,
     mask_rate: float = 0.15,
     mask_edge: bool = False,
-    generator: torch.Generator | None = None,
+    generator: torch.Generator | random.Random | None = None,
 ) -> AttributeMaskBatch:
     """Create the masked clone of one list of transformed samples."""
 
+    if not 0 <= mask_rate <= 1:
+        raise ValueError("mask_rate must be in [0,1]")
     if not samples:
         raise ValueError("attribute masking requires at least one sample")
     cloned_samples = []
@@ -108,24 +115,17 @@ def build_attribute_mask_batch(
             any_edges = True
             pairs = _undirected_pairs(sample.edge_index)
             masked_set = set(masked)
-            seen: set[tuple[int, int]] = set()
+            corrupted_bond = new_sample.pretrain_gnns_bond_attr
             for (u, v), positions in pairs.items():
                 if u not in masked_set and v not in masked_set:
                     continue
-                key = (min(positions), max(positions))
-                if key in seen:
-                    continue
-                seen.add(key)
                 representative = min(positions)
                 edge_labels.append(bond_attr[representative].view(1, -1).clone())
                 # OFFICIAL CODE predicts from one representative direction
                 # while corrupting both directions below.
                 connected.append(representative + edge_offset)
-                corrupted_bond = new_sample.pretrain_gnns_bond_attr.clone()
-                for position in positions:
-                    corrupted_bond[position, 0] = MASK_BOND_TYPE
-                    corrupted_bond[position, 1] = 0
-                new_sample.pretrain_gnns_bond_attr = corrupted_bond
+                corrupted_bond[positions, 0] = MASK_BOND_TYPE
+                corrupted_bond[positions, 1] = 0
         if edge_labels:
             edge_label_blocks.append(torch.cat(edge_labels, dim=0))
             connected_blocks.append(torch.tensor(connected, dtype=torch.long))

@@ -68,6 +68,23 @@ class TensorProductRescale(nn.Module):
                     self._bias_slices.append(out_slice)
                     bias_parameters.append(nn.Parameter(torch.zeros(multiplicity)))
         self.bias = nn.ParameterList(bias_parameters)
+        self.register_buffer("output_sign", None, persistent=False)
+
+    def use_legacy_wigner_phase(self) -> None:
+        """e3nn 0.4.4 has the opposite phase for permutations of (1,2,2) in 0.5.9."""
+        if o3.wigner_3j(1, 2, 2)[0, 0, 1] > 0:
+            return
+        signs = self.radial_output_scale.new_ones(self.irreps_out.dim)
+        slices = self.irreps_out.slices()
+        for instruction in self.tp.instructions:
+            degrees = (
+                self.irreps_in1[instruction.i_in1].ir.l,
+                self.irreps_in2[instruction.i_in2].ir.l,
+                self.irreps_out[instruction.i_out].ir.l,
+            )
+            if sorted(degrees) == [1, 2, 2]:
+                signs[slices[instruction.i_out]] = -1
+        self.output_sign = signs
 
     def _path_scales(self) -> tuple[float, ...]:
         fan_in: dict[int, int] = {}
@@ -99,14 +116,20 @@ class TensorProductRescale(nn.Module):
             return torch.empty(0, dtype=torch.float32)
         return torch.cat(pieces)
 
-    def forward(self, first: Tensor, second: Tensor, weight: Tensor | None = None) -> Tensor:
+    def forward(
+        self, first: Tensor, second: Tensor, weight: Tensor | None = None
+    ) -> Tensor:
         if self.tp.internal_weights:
             if weight is not None:
-                raise ValueError("internal tensor products do not accept external weights")
+                raise ValueError(
+                    "internal tensor products do not accept external weights"
+                )
             output = self.tp(first, second)
         else:
             if weight is None:
-                raise ValueError("distance-conditioned tensor product requires external weights")
+                raise ValueError(
+                    "distance-conditioned tensor product requires external weights"
+                )
             expected = self.tp.weight_numel
             if weight.shape != (first.shape[0], expected):
                 raise ValueError(
@@ -114,6 +137,8 @@ class TensorProductRescale(nn.Module):
                     f"[{first.shape[0]}, {expected}]"
                 )
             output = self.tp(first, second, weight)
+        if self.output_sign is not None:
+            output = output * self.output_sign
         if not self.bias:
             return output
         output = output.clone()
@@ -136,7 +161,9 @@ class EquivariantLinear(nn.Module):
         self.irreps_in = o3.Irreps(irreps_in)
         self.irreps_out = o3.Irreps(irreps_out)
         scalar = o3.Irreps("1x0e")
-        instructions = _fully_connected_instructions(self.irreps_in, scalar, self.irreps_out)
+        instructions = _fully_connected_instructions(
+            self.irreps_in, scalar, self.irreps_out
+        )
         self.tp = TensorProductRescale(
             self.irreps_in,
             scalar,
@@ -186,9 +213,9 @@ class EquivariantLayerNorm(nn.Module):
             weight_offset += multiplicity
             field = field * scale.reshape(-1, multiplicity, 1)
             if irrep.l == 0 and irrep.p == 1:
-                field = field + self.bias[bias_offset : bias_offset + multiplicity].reshape(
-                    1, multiplicity, 1
-                )
+                field = field + self.bias[
+                    bias_offset : bias_offset + multiplicity
+                ].reshape(1, multiplicity, 1)
                 bias_offset += multiplicity
             fields.append(field.reshape(-1, width))
         return torch.cat(fields, dim=-1)
@@ -232,9 +259,7 @@ class SeparableFCTP(nn.Module):
         )
         self.radial: RadialProfile | None = None
         if radial_channels is not None:
-            self.radial = RadialProfile(
-                [*radial_channels, self.dtp.tp.weight_numel]
-            )
+            self.radial = RadialProfile([*radial_channels, self.dtp.tp.weight_numel])
             self.radial.apply_output_scale(self.dtp.radial_output_scale)
         if use_gate:
             self.gate = _make_gate(self.irreps_output)
@@ -254,7 +279,9 @@ class SeparableFCTP(nn.Module):
             raw = self.dtp(node_features, edge_attributes)
         else:
             if edge_scalars is None:
-                raise ValueError("distance-conditioned separable tensor product needs radial features")
+                raise ValueError(
+                    "distance-conditioned separable tensor product needs radial features"
+                )
             raw = self.dtp(node_features, edge_attributes, self.radial(edge_scalars))
         output = self.linear(raw)
         return self.gate(output) if self.gate is not None else output
@@ -278,12 +305,18 @@ class EquivariantGraphAttention(nn.Module):
         self.irreps_edge = o3.Irreps(irreps_edge)
         self.irreps_head = o3.Irreps(irreps_head)
         self.num_heads = num_heads
-        self.merge_src = EquivariantLinear(self.irreps_input, self.irreps_input, bias=True)
-        self.merge_dst = EquivariantLinear(self.irreps_input, self.irreps_input, bias=False)
+        self.merge_src = EquivariantLinear(
+            self.irreps_input, self.irreps_input, bias=True
+        )
+        self.merge_dst = EquivariantLinear(
+            self.irreps_input, self.irreps_input, bias=False
+        )
         self.irreps_heads = (self.irreps_head * num_heads).sort().irreps.simplify()
         scalar_channels = _scalar_multiplicity(self.irreps_heads)
         if scalar_channels == 0 or scalar_channels % num_heads != 0:
-            raise ValueError("Equiformer attention needs equal scalar channels in every head")
+            raise ValueError(
+                "Equiformer attention needs equal scalar channels in every head"
+            )
         self.scalar_channels_per_head = scalar_channels // num_heads
         self.irreps_alpha = o3.Irreps(f"{scalar_channels}x0e")
 
@@ -332,9 +365,14 @@ class EquivariantGraphAttention(nn.Module):
         node_count = node_features.shape[0]
         if source.numel() == 0:
             return node_features.new_zeros((node_count, self.irreps_input.dim))
-        merged = self.merge_src(node_features)[source] + self.merge_dst(node_features)[target]
+        merged = (
+            self.merge_src(node_features)[source]
+            + self.merge_dst(node_features)[target]
+        )
         assert self.message.radial is not None
-        raw = self.message.dtp(merged, edge_attributes, self.message.radial(edge_scalars))
+        raw = self.message.dtp(
+            merged, edge_attributes, self.message.radial(edge_scalars)
+        )
         alpha = self.alpha_to_heads(self.alpha_projection(raw))
         activated = self.message.linear(raw)
         assert self.message.gate is not None
@@ -344,7 +382,9 @@ class EquivariantGraphAttention(nn.Module):
         logits = (self.alpha_activation(alpha) * self.alpha_dot).sum(dim=-1)
         weights = softmax(logits, target, num_nodes=node_count).unsqueeze(-1)
         weights = self.alpha_dropout(weights)
-        attended = scatter(value * weights, target, dim=0, dim_size=node_count, reduce="sum")
+        attended = scatter(
+            value * weights, target, dim=0, dim_size=node_count, reduce="sum"
+        )
         return self.projection(self.heads_to_irreps(attended))
 
 
@@ -434,7 +474,9 @@ class EquiformerBlock(nn.Module):
             edge_scalars,
         )
         node_features = node_features + attended
-        residual = node_features if self.shortcut is None else self.shortcut(node_features)
+        residual = (
+            node_features if self.shortcut is None else self.shortcut(node_features)
+        )
         return residual + self.ffn(self.norm_ffn(node_features), node_attr)
 
 
@@ -483,9 +525,9 @@ class EdgeDegreeEmbedding(nn.Module):
             self.radial(edge_scalars),
         )
         projected = self.project(edge_features)
-        return scatter(projected, target, dim=0, dim_size=node_count, reduce="sum") / math.sqrt(
-            self.average_degree
-        )
+        return scatter(
+            projected, target, dim=0, dim_size=node_count, reduce="sum"
+        ) / math.sqrt(self.average_degree)
 
 
 class IrrepsToHeads(nn.Module):
@@ -619,9 +661,7 @@ def _make_gate(irreps: o3.Irreps | str) -> nn.Module:
 
 def _scalar_multiplicity(irreps: o3.Irreps) -> int:
     return sum(
-        multiplicity
-        for multiplicity, irrep in irreps
-        if irrep.l == 0 and irrep.p == 1
+        multiplicity for multiplicity, irrep in irreps if irrep.l == 0 and irrep.p == 1
     )
 
 

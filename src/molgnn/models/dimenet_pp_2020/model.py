@@ -41,6 +41,11 @@ class DimeNetPlusPlus2020(BaseMolecularModel):
     stages before graph readout.
     """
 
+    radial_type = RadialBesselBasis
+    spherical_type = SphericalBesselBasis
+    embedding_type = EmbeddingBlock
+    interaction_type = InteractionPPBlock
+
     required_batch_fields = (
         "atomic_number",
         "pos",
@@ -116,24 +121,24 @@ class DimeNetPlusPlus2020(BaseMolecularModel):
         self.num_targets = num_targets
         self.cutoff = float(cutoff)
 
-        self.radial_basis = RadialBesselBasis(
+        self.radial_basis = self.radial_type(
             num_radial,
             cutoff=self.cutoff,
             envelope_p=self.envelope_p,
         )
-        self.spherical_basis = SphericalBesselBasis(
+        self.spherical_basis = self.spherical_type(
             num_spherical,
             num_radial,
             cutoff=self.cutoff,
             envelope_p=self.envelope_p,
         )
-        self.embedding_block = EmbeddingBlock(
+        self.embedding_block = self.embedding_type(
             num_radial,
             hidden_dim,
             max_atomic_number,
         )
         self.interaction_blocks = nn.ModuleList(
-            InteractionPPBlock(
+            self.interaction_type(
                 hidden_dim=hidden_dim,
                 interaction_dim=interaction_dim,
                 basis_dim=basis_dim,

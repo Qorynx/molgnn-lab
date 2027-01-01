@@ -145,9 +145,7 @@ class _HeadwiseQKV(nn.Module):
             )
             for _ in range(num_heads)
         )
-        self.output_projection = nn.Linear(
-            num_heads * attention_hidden_dim, hidden_dim
-        )
+        self.output_projection = nn.Linear(num_heads * attention_hidden_dim, hidden_dim)
 
     def forward(
         self,
@@ -259,7 +257,9 @@ class _MTBlock(nn.Module):
                 None,
                 None,
             )
-            bond_state = bond_state + edge_update if self.res_connection else edge_update
+            bond_state = (
+                bond_state + edge_update if self.res_connection else edge_update
+            )
             bond_state = self.edge_norm(bond_state)
         return atom_state, bond_state
 
@@ -282,7 +282,9 @@ class _StreamFFN(nn.Module):
 
 
 class _Readout(nn.Module):
-    def __init__(self, hidden_dim: int, readout: str, attention_hidden_dim: int) -> None:
+    def __init__(
+        self, hidden_dim: int, readout: str, attention_hidden_dim: int
+    ) -> None:
         super().__init__()
         self.readout = readout
         if readout == "self_attention":
@@ -308,7 +310,9 @@ class _PredictionFFN(nn.Module):
         super().__init__()
         layers: list[nn.Module] = []
         for _ in range(max(0, num_layers - 1)):
-            layers.extend((nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Dropout(dropout)))
+            layers.extend(
+                (nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Dropout(dropout))
+            )
         layers.append(nn.Linear(hidden_dim, num_targets))
         self.network = nn.Sequential(*layers)
 
@@ -378,7 +382,9 @@ class GROVER(BaseMolecularModel):
             raise ValueError("dense and res_connection must be booleans")
         if readout not in {"mean", "self_attention"}:
             raise ValueError("readout must be 'mean' or 'self_attention'")
-        attention_hidden_dim = hidden_dim if attention_hidden_dim is None else attention_hidden_dim
+        attention_hidden_dim = (
+            hidden_dim if attention_hidden_dim is None else attention_hidden_dim
+        )
         readout_attention_hidden_dim = (
             hidden_dim
             if readout_attention_hidden_dim is None
@@ -447,7 +453,9 @@ class GROVER(BaseMolecularModel):
         atom_predictions: list[Tensor] = []
         bond_predictions: list[Tensor] = []
         for graph_index in range(num_graphs):
-            node_ids = torch.nonzero(graph_batch == graph_index, as_tuple=False).flatten()
+            node_ids = torch.nonzero(
+                graph_batch == graph_index, as_tuple=False
+            ).flatten()
             edge_mask = graph_batch[edge_index[0]] == graph_index
             edge_ids = torch.nonzero(edge_mask, as_tuple=False).flatten()
             local_edge_index = _local_edge_index(edge_index[:, edge_ids], node_ids)
@@ -460,7 +468,9 @@ class GROVER(BaseMolecularModel):
             )
             atom_predictions.append(self.predictor_atom(self._readout(atom_from_atom)))
             bond_predictions.append(self.predictor_bond(self._readout(atom_from_bond)))
-        return torch.stack(atom_predictions, dim=0), torch.stack(bond_predictions, dim=0)
+        return torch.stack(atom_predictions, dim=0), torch.stack(
+            bond_predictions, dim=0
+        )
 
     def _encode_graph(
         self,
@@ -484,7 +494,9 @@ class GROVER(BaseMolecularModel):
                 if neighbor_edge != int(reverse_bond[edge_id].item()):
                     edge_owner_list.append(edge_id)
                     edge_neighbor_list.append(neighbor_edge)
-        edge_owner = torch.tensor(edge_owner_list, dtype=torch.long, device=edge_index.device)
+        edge_owner = torch.tensor(
+            edge_owner_list, dtype=torch.long, device=edge_index.device
+        )
         edge_neighbor = torch.tensor(
             edge_neighbor_list, dtype=torch.long, device=edge_index.device
         )
@@ -524,16 +536,33 @@ class GROVER(BaseMolecularModel):
         edge_count = edge_index.shape[1] if edge_index.ndim == 2 else -1
         if x.ndim != 2 or x.shape[0] < 1 or x.dtype != torch.float32:
             raise ValueError("batch.x must be a non-empty float32 tensor")
-        if edge_index.ndim != 2 or edge_index.shape != (2, edge_count) or edge_index.dtype != torch.long:
-            raise ValueError("batch.edge_index must have shape [2, E] and dtype torch.long")
-        if edge_attr.shape != (edge_count, self.bond_dim) or edge_attr.dtype != torch.float32:
+        if (
+            edge_index.ndim != 2
+            or edge_index.shape != (2, edge_count)
+            or edge_index.dtype != torch.long
+        ):
+            raise ValueError(
+                "batch.edge_index must have shape [2, E] and dtype torch.long"
+            )
+        if (
+            edge_attr.shape != (edge_count, self.bond_dim)
+            or edge_attr.dtype != torch.float32
+        ):
             raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
-        if f_atoms.shape != (x.shape[0], self.atom_dim) or f_atoms.dtype != torch.float32:
+        if (
+            f_atoms.shape != (x.shape[0], self.atom_dim)
+            or f_atoms.dtype != torch.float32
+        ):
             raise ValueError("batch.grover_f_atoms has an invalid shape or dtype")
-        if f_bonds.shape != (edge_count, self.atom_dim + self.bond_dim) or f_bonds.dtype != torch.float32:
+        if (
+            f_bonds.shape != (edge_count, self.atom_dim + self.bond_dim)
+            or f_bonds.dtype != torch.float32
+        ):
             raise ValueError("batch.grover_f_bonds has an invalid shape or dtype")
         if reverse_bond.shape != (edge_count,) or reverse_bond.dtype != torch.long:
-            raise ValueError("batch.grover_reverse_bond must have shape [E] and dtype torch.long")
+            raise ValueError(
+                "batch.grover_reverse_bond must have shape [E] and dtype torch.long"
+            )
         num_graphs = validate_batched_molecular_graph(
             edge_index,
             graph_batch,
@@ -546,7 +575,9 @@ class GROVER(BaseMolecularModel):
         # unlike ``edge_index`` it must not be offset by PyG's node-index
         # batching rule.  Validate each graph in its own edge coordinate
         # system, then convert to local indices in ``forward_branches``.
-        edge_graph = graph_batch[edge_index[0]] if edge_count else graph_batch.new_empty(0)
+        edge_graph = (
+            graph_batch[edge_index[0]] if edge_count else graph_batch.new_empty(0)
+        )
         for graph_index in range(num_graphs):
             graph_edge_ids = torch.nonzero(
                 edge_graph == graph_index, as_tuple=False
@@ -556,7 +587,9 @@ class GROVER(BaseMolecularModel):
             graph_reverse = reverse_bond[graph_edge_ids]
             graph_edge_count = graph_edge_ids.numel()
             if graph_reverse.min() < 0 or graph_reverse.max() >= graph_edge_count:
-                raise ValueError("batch.grover_reverse_bond contains an invalid edge index")
+                raise ValueError(
+                    "batch.grover_reverse_bond contains an invalid edge index"
+                )
             if not torch.equal(
                 graph_reverse[graph_reverse],
                 torch.arange(graph_edge_count, device=graph_reverse.device),
@@ -588,7 +621,11 @@ def _positive_int(value: int, name: str) -> None:
 
 
 def _dropout(value: float) -> None:
-    if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value < 1:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (float, int))
+        or not 0 <= value < 1
+    ):
         raise ValueError("dropout must be in [0, 1)")
 
 

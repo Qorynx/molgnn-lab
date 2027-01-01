@@ -1,0 +1,32 @@
+experiment:
+  name: esol_source_profiles
+  seeds: [42, 52, 62]
+  output_dir: ../runs
+
+data:
+  path: ../data/refined_ESOL.csv
+  smiles_column: smiles
+  target_columns: [measured]
+  split: random
+  split_seed: 17
+  split_ratios: [0.8, 0.1, 0.1]
+  invalid_smiles: error
+
+models: [dmpnn, attentivefp, mvgnn_cross]
+model_overrides:
+  dmpnn:
+    profile: chemprop_2_2_3_v2
+  attentivefp:
+    profile: attentivefp_legacy_esol
+  mvgnn_cross:
+    profile: cd_mvgnn_b48f4cd_esol
+
+training:
+  monitor: val_rmse
+  monitor_mode: min
+  device: auto
+
+task:
+  type: regression
+  loss: mse
+  metrics: [rmse, mae, r2]

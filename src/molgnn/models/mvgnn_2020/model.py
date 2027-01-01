@@ -24,14 +24,13 @@ from ..base import BaseMolecularModel
 from ..contracts import validate_batched_molecular_graph
 from .layers import MVGNNCrossHop, SelfAttentionReadout, compute_reverse_edge_index
 
-
 # Module-level constant — keeps the construction graph deterministic and easy to
 # inspect from outside the class.
 _VALID_ENSEMBLE_MODES = ("mean", "sum", "max")
 
 
 class MVGNNcross(BaseMolecularModel):
-    """Multi-View GNN with cross-dependent message passing (MV-GNNcross).
+    r"""Multi-View GNN with cross-dependent message passing (MV-GNNcross).
 
     Two parallel views are maintained at every layer: the node-central view
     tracks per-atom states and the edge-central view tracks per-bond states.
@@ -147,9 +146,7 @@ class MVGNNcross(BaseMolecularModel):
     def forward(self, batch: Batch) -> Tensor:
         """Return raw regression values or binary classification logits."""
 
-        x, edge_index, edge_attr, graph_batch, num_graphs = self._validate_batch(
-            batch
-        )
+        x, edge_index, edge_attr, graph_batch, num_graphs = self._validate_batch(batch)
         reverse_edge_index = compute_reverse_edge_index(edge_index)
 
         # Input projections; the activations seed the per-hop residual.
@@ -244,13 +241,9 @@ class MVGNNcross(BaseMolecularModel):
                 "batch.edge_index must have shape [2, E] and dtype torch.long"
             )
         if edge_attr.shape != (edge_index.shape[1], self.bond_dim):
-            raise ValueError(
-                f"batch.edge_attr must have shape [E, {self.bond_dim}]"
-            )
+            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
         if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError(
-                "batch.edge_attr must contain finite torch.float32 values"
-            )
+            raise ValueError("batch.edge_attr must contain finite torch.float32 values")
         if edge_index.shape[1] and (
             edge_index.min().item() < 0 or edge_index.max().item() >= x.shape[0]
         ):
@@ -258,12 +251,9 @@ class MVGNNcross(BaseMolecularModel):
         if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
             raise ValueError("batch.batch must have shape [N] and dtype torch.long")
         if any(
-            value.device != x.device
-            for value in (edge_index, edge_attr, graph_batch)
+            value.device != x.device for value in (edge_index, edge_attr, graph_batch)
         ):
-            raise ValueError(
-                "all MVGNNcross batch tensors must be on the same device"
-            )
+            raise ValueError("all MVGNNcross batch tensors must be on the same device")
 
         # The canonical graph layout stores both directions of each bond with
         # no self-loops, matching the upstream's ``a2b``/``b2a``/``b2revb``

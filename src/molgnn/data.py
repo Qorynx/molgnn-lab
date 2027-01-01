@@ -116,6 +116,8 @@ class MolecularData(Data):
     def __inc__(self, key: str, value: Any, *args: Any, **kwargs: Any) -> Any:
         """Offset model-specific local indices when PyG batches graphs."""
 
+        if key == "trimnet_edge_index":
+            return self.trimnet_x.size(0)
         if key == "reverse_edge_index":
             return self.edge_index.shape[1]
         if key == "chemrl_gem_angle_edge_index":
@@ -167,7 +169,9 @@ class MolecularData(Data):
         if key in {"gemnet_reverse_edge_index", "gemnet_triplet_edge_index"}:
             gemnet_edge_index = getattr(self, "gemnet_edge_index", None)
             if not isinstance(gemnet_edge_index, Tensor):
-                raise ValueError(f"MolecularData requires gemnet_edge_index to batch {key}")
+                raise ValueError(
+                    f"MolecularData requires gemnet_edge_index to batch {key}"
+                )
             return gemnet_edge_index.shape[1]
         if key == "gemnet_quadruplet_edge_index":
             gemnet_edge_index = getattr(self, "gemnet_edge_index", None)
@@ -177,7 +181,9 @@ class MolecularData(Data):
                 )
             return gemnet_edge_index.shape[1]
         if key == "gemnet_quadruplet_interaction_index":
-            interaction_edge_index = getattr(self, "gemnet_interaction_edge_index", None)
+            interaction_edge_index = getattr(
+                self, "gemnet_interaction_edge_index", None
+            )
             if not isinstance(interaction_edge_index, Tensor):
                 raise ValueError(
                     "MolecularData requires gemnet_interaction_edge_index to batch "
@@ -193,7 +199,11 @@ class MolecularData(Data):
                 )
             return body_atom_index.shape[1]
         if key == "atom_to_fragment":
-            return int(value.max().item()) + 1 if isinstance(value, Tensor) and value.numel() else 0
+            return (
+                int(value.max().item()) + 1
+                if isinstance(value, Tensor) and value.numel()
+                else 0
+            )
         if key == "frag_index":
             fragment_features = getattr(self, "x_frags", None)
             return (
@@ -202,7 +212,9 @@ class MolecularData(Data):
                 else 0
             )
         if key == "edge_index_bonds_graph":
-            return self.edge_index.shape[1] if isinstance(self.edge_index, Tensor) else 0
+            return (
+                self.edge_index.shape[1] if isinstance(self.edge_index, Tensor) else 0
+            )
         if key == "edge_index_fbonds":
             # Both axes are connection indices (graph where connections are
             # nodes and edges connect sharing connections).
@@ -257,7 +269,11 @@ def validate_molecular_data(
     semantics beyond the target shape and observed-value mask.
     """
 
-    if isinstance(num_targets, bool) or not isinstance(num_targets, int) or num_targets < 1:
+    if (
+        isinstance(num_targets, bool)
+        or not isinstance(num_targets, int)
+        or num_targets < 1
+    ):
         raise ValueError("num_targets must be a positive integer")
 
     fields = ("x", "edge_index", "edge_attr", "y", "y_mask", "sample_id")
@@ -267,7 +283,9 @@ def validate_molecular_data(
         if value is None:
             raise ValueError(f"MolecularData is missing required field '{field_name}'")
         if not isinstance(value, Tensor):
-            raise TypeError(f"MolecularData field '{field_name}' must be a torch.Tensor")
+            raise TypeError(
+                f"MolecularData field '{field_name}' must be a torch.Tensor"
+            )
         values[field_name] = value
 
     x = values["x"]
@@ -294,14 +312,18 @@ def validate_molecular_data(
     if edge_attr.dtype != torch.float32:
         raise TypeError("data.edge_attr must have dtype torch.float32")
     if edge_attr.shape[0] != edge_index.shape[1]:
-        raise ValueError("data.edge_attr row count must equal data.edge_index edge count")
+        raise ValueError(
+            "data.edge_attr row count must equal data.edge_index edge count"
+        )
     if not torch.isfinite(edge_attr).all():
         raise ValueError("data.edge_attr must contain only finite values")
 
     if edge_index.shape[1] > 0:
         num_nodes = x.shape[0]
         if num_nodes < 1:
-            raise ValueError("data.edge_index cannot contain edges when data.x has no nodes")
+            raise ValueError(
+                "data.edge_index cannot contain edges when data.x has no nodes"
+            )
         if edge_index.min() < 0 or edge_index.max() >= num_nodes:
             raise ValueError("data.edge_index contains an index outside [0, num_nodes)")
 
@@ -314,15 +336,21 @@ def validate_molecular_data(
             raise ValueError("data.reverse_edge_index must have shape [E]")
         if reverse_edge_index.dtype != torch.int64:
             raise TypeError("data.reverse_edge_index must have dtype torch.int64")
-        if edge_count and (reverse_edge_index.min() < 0 or reverse_edge_index.max() >= edge_count):
+        if edge_count and (
+            reverse_edge_index.min() < 0 or reverse_edge_index.max() >= edge_count
+        ):
             raise ValueError("data.reverse_edge_index contains an index outside [0, E)")
         if not torch.equal(
             reverse_edge_index[reverse_edge_index],
             torch.arange(edge_count, device=reverse_edge_index.device),
         ):
             raise ValueError("data.reverse_edge_index must be an involution")
-        if edge_count and not torch.equal(edge_index[:, reverse_edge_index], edge_index.flip(0)):
-            raise ValueError("data.reverse_edge_index must map each edge to its reverse")
+        if edge_count and not torch.equal(
+            edge_index[:, reverse_edge_index], edge_index.flip(0)
+        ):
+            raise ValueError(
+                "data.reverse_edge_index must map each edge to its reverse"
+            )
 
     expected_target_shape = (1, num_targets)
     if y.shape != expected_target_shape:

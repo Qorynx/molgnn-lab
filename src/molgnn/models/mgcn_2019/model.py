@@ -54,7 +54,11 @@ class MGCN(BaseMolecularModel):
         readout_hidden_dim: int | None = None,
     ) -> None:
         super().__init__()
-        if isinstance(num_targets, bool) or not isinstance(num_targets, int) or num_targets < 1:
+        if (
+            isinstance(num_targets, bool)
+            or not isinstance(num_targets, int)
+            or num_targets < 1
+        ):
             raise ValueError("num_targets must be a positive integer")
         for value, name in (
             (hidden_dim, "hidden_dim"),
@@ -91,19 +95,24 @@ class MGCN(BaseMolecularModel):
         )
 
         self.atom_embedding = nn.Embedding(max_atomic_number + 1, hidden_dim)
-        self.pair_embedding = PairEmbedding(hidden_dim, max_atomic_number)
+        self.pair_embedding = self._build_pairs()
         self.radial_basis = GaussianRBF(
             num_rbf, low=rbf_low, high=rbf_high, beta=rbf_beta
         )
         self.interactions = nn.ModuleList(
-            InteractionLayer(hidden_dim, num_rbf, eta=eta)
-            for _ in range(num_layers)
+            self._build_interaction() for _ in range(num_layers)
         )
         self.readout = nn.Sequential(
             nn.Linear((num_layers + 1) * hidden_dim, self.readout_hidden_dim),
             nn.Softplus(beta=1.0, threshold=20),
             nn.Linear(self.readout_hidden_dim, num_targets),
         )
+
+    def _build_pairs(self) -> nn.Module:
+        return PairEmbedding(self.hidden_dim, self.max_atomic_number)
+
+    def _build_interaction(self) -> nn.Module:
+        return InteractionLayer(self.hidden_dim, self.num_rbf, eta=self.eta)
 
     def forward(self, batch: Batch) -> Tensor:
         """Return raw graph-level predictions with shape ``[B, T]``."""
@@ -116,9 +125,7 @@ class MGCN(BaseMolecularModel):
         rbf = self.radial_basis(distances)
 
         atom = self.atom_embedding(atomic_number)
-        edge = self.pair_embedding(
-            atomic_number[source], atomic_number[target]
-        )
+        edge = self.pair_embedding(atomic_number[source], atomic_number[target])
 
         levels = [atom]
         for layer in self.interactions:
@@ -134,7 +141,9 @@ class MGCN(BaseMolecularModel):
     def _validate_batch(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        values = tuple(getattr(batch, name, None) for name in self.required_batch_fields)
+        values = tuple(
+            getattr(batch, name, None) for name in self.required_batch_fields
+        )
         if not all(isinstance(value, Tensor) for value in values):
             raise ValueError(
                 f"batch must provide {', '.join(self.required_batch_fields)} tensors"
@@ -184,11 +193,9 @@ class MGCN(BaseMolecularModel):
         source, target = edge_index
         node_count = pos.shape[0]
         if edge_index.numel() == 0:
-            if node_count <= 1:
+            if node_count == num_graphs:
                 return
-            raise ValueError(
-                "batch.mgcn_edge_index is empty for a multi-atom graph"
-            )
+            raise ValueError("batch.mgcn_edge_index is empty for a multi-atom graph")
         encoded = source * node_count + target
         if torch.unique(encoded).numel() != encoded.numel():
             raise ValueError("batch.mgcn_edge_index must not contain duplicate edges")

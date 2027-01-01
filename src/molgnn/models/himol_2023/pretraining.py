@@ -27,6 +27,7 @@ class HiMolPretrainingLoss:
 class HiMolPretrainer(nn.Module):
     """Five-task MSP objective with an actually learnable softmax weight."""
 
+    learned_weights = True
     required_batch_fields = (
         "himol_node_attr",
         "himol_edge_index",
@@ -75,7 +76,8 @@ class HiMolPretrainer(nn.Module):
         self.bond_num_s = nn.Sequential(
             nn.Linear(width, count_width), nn.Softplus(), nn.Linear(count_width, 1)
         )
-        self.loss_logits = nn.Parameter(torch.zeros(5))
+        if self.learned_weights:
+            self.loss_logits = nn.Parameter(torch.zeros(5))
 
     def compute_loss(self, batch: Batch) -> HiMolPretrainingLoss:
         fields = _pretraining_fields(batch)

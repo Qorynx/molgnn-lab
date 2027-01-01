@@ -47,7 +47,13 @@ def load_molebert_encoder(encoder: nn.Module, path: str | Path) -> dict[str, obj
     if isinstance(source_chiral, Tensor) and isinstance(target_chiral, Tensor):
         if source_chiral.shape == target_chiral.shape:
             pass
-        elif source_chiral.ndim == 2 and target_chiral.ndim == 2 and source_chiral.shape[0] == 3 and target_chiral.shape[0] == 4 and source_chiral.shape[1] == target_chiral.shape[1]:
+        elif (
+            source_chiral.ndim == 2
+            and target_chiral.ndim == 2
+            and source_chiral.shape[0] == 3
+            and target_chiral.shape[0] == 4
+            and source_chiral.shape[1] == target_chiral.shape[1]
+        ):
             replacement = target_chiral.clone()
             replacement[:3] = source_chiral
             replacement[3] = source_chiral[0]

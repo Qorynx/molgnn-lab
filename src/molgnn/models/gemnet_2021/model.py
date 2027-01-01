@@ -28,7 +28,149 @@ from .layers import (
 )
 
 
-class GemNet(BaseMolecularModel):
+class GemNetGraph(BaseMolecularModel):
+    """Graph checks and scalar energy differentiation shared by the two implementations."""
+
+    max_atomic_number: int
+    use_quadruplets: bool
+    epsilon: float
+    cutoff: float
+    interaction_cutoff: float
+
+    def forward_with_forces(self, batch: Batch) -> tuple[Tensor, Tensor]:
+        if (
+            not isinstance(getattr(batch, "pos", None), Tensor)
+            or not batch.pos.requires_grad
+        ):
+            raise ValueError("batch.pos must require gradients to calculate forces")
+        prediction = self(batch)
+        coordinate_gradient = grad(
+            prediction.sum(),
+            batch.pos,
+            create_graph=self.training,
+            retain_graph=True,
+            allow_unused=True,
+        )[0]
+        forces = (
+            torch.zeros_like(batch.pos)
+            if coordinate_gradient is None
+            else -coordinate_gradient
+        )
+        return prediction, forces
+
+    def _validate_batch(self, batch: Batch) -> dict[str, Tensor | int]:
+        common_names = (
+            "atomic_number",
+            "pos",
+            "gemnet_edge_index",
+            "gemnet_reverse_edge_index",
+            "gemnet_triplet_edge_index",
+            "batch",
+        )
+        common = tuple(getattr(batch, name, None) for name in common_names)
+        if not all(isinstance(value, Tensor) for value in common):
+            raise ValueError(f"batch must provide {', '.join(common_names)} tensors")
+        atomic_number, pos, edge_index, reverse_edge, triplet_index, graph_batch = (
+            common
+        )
+        assert isinstance(atomic_number, Tensor)
+        assert isinstance(pos, Tensor)
+        assert isinstance(edge_index, Tensor)
+        assert isinstance(reverse_edge, Tensor)
+        assert isinstance(triplet_index, Tensor)
+        assert isinstance(graph_batch, Tensor)
+        node_count = atomic_number.shape[0] if atomic_number.ndim == 1 else -1
+        if (
+            atomic_number.ndim != 1
+            or node_count < 1
+            or atomic_number.dtype != torch.long
+            or atomic_number.min() < 1
+            or atomic_number.max() > self.max_atomic_number
+        ):
+            raise ValueError(
+                "batch.atomic_number contains an invalid GemNet vocabulary value"
+            )
+        if pos.shape != (node_count, 3) or pos.dtype != torch.float32:
+            raise ValueError("batch.pos must have shape [N, 3] and dtype torch.float32")
+        if not bool(torch.isfinite(pos).all()):
+            raise ValueError("batch.pos must contain only finite values")
+        if any(value.device != pos.device for value in common):
+            raise ValueError("all GemNet batch tensors must share the position device")
+
+        num_graphs = validate_batched_molecular_graph(
+            edge_index,
+            graph_batch,
+            num_nodes=node_count,
+            device=pos.device,
+            edge_field="gemnet_edge_index",
+            forbid_self_loops=True,
+        )
+        edge_count = edge_index.shape[1]
+        _validate_reverse(edge_index, reverse_edge)
+        _validate_triplets(edge_index, triplet_index)
+        _validate_cutoff(
+            pos, edge_index, self.cutoff, "gemnet_edge_index", self.epsilon
+        )
+        result: dict[str, Tensor | int] = {
+            "atomic_number": atomic_number,
+            "pos": pos,
+            "edge_index": edge_index,
+            "reverse_edge": reverse_edge,
+            "triplet_index": triplet_index,
+            "graph_batch": graph_batch,
+            "num_graphs": num_graphs,
+        }
+
+        if self.use_quadruplets:
+            q_names = (
+                "gemnet_interaction_edge_index",
+                "gemnet_quadruplet_edge_index",
+                "gemnet_quadruplet_interaction_index",
+            )
+            q_values = tuple(getattr(batch, name, None) for name in q_names)
+            if not all(isinstance(value, Tensor) for value in q_values):
+                raise ValueError(f"batch must provide {', '.join(q_names)} tensors")
+            (
+                interaction_edge_index,
+                quadruplet_edge_index,
+                quadruplet_interaction_index,
+            ) = q_values
+            assert isinstance(interaction_edge_index, Tensor)
+            assert isinstance(quadruplet_edge_index, Tensor)
+            assert isinstance(quadruplet_interaction_index, Tensor)
+            if any(value.device != pos.device for value in q_values):
+                raise ValueError("all GemNet-Q tensors must share the position device")
+            validate_batched_molecular_graph(
+                interaction_edge_index,
+                graph_batch,
+                num_nodes=node_count,
+                device=pos.device,
+                edge_field="gemnet_interaction_edge_index",
+                forbid_self_loops=True,
+            )
+            _validate_cutoff(
+                pos,
+                interaction_edge_index,
+                self.interaction_cutoff,
+                "gemnet_interaction_edge_index",
+                self.epsilon,
+            )
+            _validate_quadruplets(
+                edge_index,
+                interaction_edge_index,
+                quadruplet_edge_index,
+                quadruplet_interaction_index,
+                edge_count,
+            )
+            result.update(
+                interaction_edge_index=interaction_edge_index,
+                quadruplet_edge_index=quadruplet_edge_index,
+                quadruplet_interaction_index=quadruplet_interaction_index,
+            )
+        return result
+
+
+class GemNet(GemNetGraph):
     """Shared directed-edge core for the T and Q variants."""
 
     variant = ""
@@ -131,9 +273,7 @@ class GemNet(BaseMolecularModel):
             Dense(num_radial, rbf_dim) if self.use_quadruplets else None
         )
         self.quadruplet_cbf_down = (
-            Dense(num_spherical * num_radial, cbf_dim)
-            if self.use_quadruplets
-            else None
+            Dense(num_spherical * num_radial, cbf_dim) if self.use_quadruplets else None
         )
         self.quadruplet_basis_down = (
             BasisDownProjection(num_spherical**2, num_radial, sbf_dim)
@@ -142,7 +282,7 @@ class GemNet(BaseMolecularModel):
         )
 
         self.atom_embedding = nn.Embedding(max_atomic_number + 1, atom_embedding_dim)
-        nn.init.uniform_(self.atom_embedding.weight, -3**0.5, 3**0.5)
+        nn.init.uniform_(self.atom_embedding.weight, -(3**0.5), 3**0.5)
         self.edge_embedding = EdgeEmbedding(atom_embedding_dim, num_radial, edge_dim)
         scales = dict(scaling_factors or {})
         self.interaction_blocks = nn.ModuleList(
@@ -288,125 +428,6 @@ class GemNet(BaseMolecularModel):
             reduce=self.readout,
         )
 
-    def forward_with_forces(self, batch: Batch) -> tuple[Tensor, Tensor]:
-        if not isinstance(getattr(batch, "pos", None), Tensor) or not batch.pos.requires_grad:
-            raise ValueError("batch.pos must require gradients to calculate forces")
-        prediction = self(batch)
-        coordinate_gradient = grad(
-            prediction.sum(),
-            batch.pos,
-            create_graph=self.training,
-            retain_graph=True,
-            allow_unused=True,
-        )[0]
-        forces = (
-            torch.zeros_like(batch.pos)
-            if coordinate_gradient is None
-            else -coordinate_gradient
-        )
-        return prediction, forces
-
-    def _validate_batch(self, batch: Batch) -> dict[str, Tensor | int]:
-        common_names = (
-            "atomic_number",
-            "pos",
-            "gemnet_edge_index",
-            "gemnet_reverse_edge_index",
-            "gemnet_triplet_edge_index",
-            "batch",
-        )
-        common = tuple(getattr(batch, name, None) for name in common_names)
-        if not all(isinstance(value, Tensor) for value in common):
-            raise ValueError(f"batch must provide {', '.join(common_names)} tensors")
-        atomic_number, pos, edge_index, reverse_edge, triplet_index, graph_batch = common
-        assert isinstance(atomic_number, Tensor)
-        assert isinstance(pos, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(reverse_edge, Tensor)
-        assert isinstance(triplet_index, Tensor)
-        assert isinstance(graph_batch, Tensor)
-        node_count = atomic_number.shape[0] if atomic_number.ndim == 1 else -1
-        if (
-            atomic_number.ndim != 1
-            or node_count < 1
-            or atomic_number.dtype != torch.long
-            or atomic_number.min() < 1
-            or atomic_number.max() > self.max_atomic_number
-        ):
-            raise ValueError("batch.atomic_number contains an invalid GemNet vocabulary value")
-        if pos.shape != (node_count, 3) or pos.dtype != torch.float32:
-            raise ValueError("batch.pos must have shape [N, 3] and dtype torch.float32")
-        if not bool(torch.isfinite(pos).all()):
-            raise ValueError("batch.pos must contain only finite values")
-        if any(value.device != pos.device for value in common):
-            raise ValueError("all GemNet batch tensors must share the position device")
-
-        num_graphs = validate_batched_molecular_graph(
-            edge_index,
-            graph_batch,
-            num_nodes=node_count,
-            device=pos.device,
-            edge_field="gemnet_edge_index",
-            forbid_self_loops=True,
-        )
-        edge_count = edge_index.shape[1]
-        _validate_reverse(edge_index, reverse_edge)
-        _validate_triplets(edge_index, triplet_index)
-        _validate_cutoff(pos, edge_index, self.cutoff, "gemnet_edge_index", self.epsilon)
-        result: dict[str, Tensor | int] = {
-            "atomic_number": atomic_number,
-            "pos": pos,
-            "edge_index": edge_index,
-            "reverse_edge": reverse_edge,
-            "triplet_index": triplet_index,
-            "graph_batch": graph_batch,
-            "num_graphs": num_graphs,
-        }
-
-        if self.use_quadruplets:
-            q_names = (
-                "gemnet_interaction_edge_index",
-                "gemnet_quadruplet_edge_index",
-                "gemnet_quadruplet_interaction_index",
-            )
-            q_values = tuple(getattr(batch, name, None) for name in q_names)
-            if not all(isinstance(value, Tensor) for value in q_values):
-                raise ValueError(f"batch must provide {', '.join(q_names)} tensors")
-            interaction_edge_index, quadruplet_edge_index, quadruplet_interaction_index = q_values
-            assert isinstance(interaction_edge_index, Tensor)
-            assert isinstance(quadruplet_edge_index, Tensor)
-            assert isinstance(quadruplet_interaction_index, Tensor)
-            if any(value.device != pos.device for value in q_values):
-                raise ValueError("all GemNet-Q tensors must share the position device")
-            validate_batched_molecular_graph(
-                interaction_edge_index,
-                graph_batch,
-                num_nodes=node_count,
-                device=pos.device,
-                edge_field="gemnet_interaction_edge_index",
-                forbid_self_loops=True,
-            )
-            _validate_cutoff(
-                pos,
-                interaction_edge_index,
-                self.interaction_cutoff,
-                "gemnet_interaction_edge_index",
-                self.epsilon,
-            )
-            _validate_quadruplets(
-                edge_index,
-                interaction_edge_index,
-                quadruplet_edge_index,
-                quadruplet_interaction_index,
-                edge_count,
-            )
-            result.update(
-                interaction_edge_index=interaction_edge_index,
-                quadruplet_edge_index=quadruplet_edge_index,
-                quadruplet_interaction_index=quadruplet_interaction_index,
-            )
-        return result
-
 
 class GemNetT(GemNet):
     variant = "t"
@@ -418,6 +439,7 @@ class GemNetT(GemNet):
         "gemnet_triplet_edge_index",
         "batch",
     )
+
 
 class GemNetQ(GemNet):
     variant = "q"
@@ -433,28 +455,46 @@ class GemNetQ(GemNet):
         "batch",
     )
 
+
 def _validate_reverse(edge_index: Tensor, reverse_edge: Tensor) -> None:
     edge_count = edge_index.shape[1]
     if reverse_edge.shape != (edge_count,) or reverse_edge.dtype != torch.long:
-        raise ValueError("batch.gemnet_reverse_edge_index must have shape [E] and dtype long")
+        raise ValueError(
+            "batch.gemnet_reverse_edge_index must have shape [E] and dtype long"
+        )
     if edge_count == 0:
         return
     if reverse_edge.min() < 0 or reverse_edge.max() >= edge_count:
         raise ValueError("batch.gemnet_reverse_edge_index contains an invalid edge ID")
-    if not torch.equal(reverse_edge[reverse_edge], torch.arange(edge_count, device=reverse_edge.device)):
+    if not torch.equal(
+        reverse_edge[reverse_edge], torch.arange(edge_count, device=reverse_edge.device)
+    ):
         raise ValueError("batch.gemnet_reverse_edge_index must be an involution")
     if not torch.equal(edge_index[:, reverse_edge], edge_index.flip(0)):
-        raise ValueError("batch.gemnet_reverse_edge_index must map every edge to its reverse")
+        raise ValueError(
+            "batch.gemnet_reverse_edge_index must map every edge to its reverse"
+        )
 
 
 def _validate_triplets(edge_index: Tensor, triplet_index: Tensor) -> None:
     edge_count = edge_index.shape[1]
-    if triplet_index.ndim != 2 or triplet_index.shape[0] != 2 or triplet_index.dtype != torch.long:
-        raise ValueError("batch.gemnet_triplet_edge_index must have shape [2, T] and dtype long")
+    if (
+        triplet_index.ndim != 2
+        or triplet_index.shape[0] != 2
+        or triplet_index.dtype != torch.long
+    ):
+        raise ValueError(
+            "batch.gemnet_triplet_edge_index must have shape [2, T] and dtype long"
+        )
     reduce_edge, expand_edge = triplet_index
     if reduce_edge.numel() == 0:
         return
-    if reduce_edge.min() < 0 or expand_edge.min() < 0 or reduce_edge.max() >= edge_count or expand_edge.max() >= edge_count:
+    if (
+        reduce_edge.min() < 0
+        or expand_edge.min() < 0
+        or reduce_edge.max() >= edge_count
+        or expand_edge.max() >= edge_count
+    ):
         raise ValueError("batch.gemnet_triplet_edge_index contains an invalid edge ID")
     if bool((reduce_edge[1:] < reduce_edge[:-1]).any()):
         raise ValueError("GemNet triplets must be sorted by their reducing edge")
@@ -476,16 +516,35 @@ def _validate_quadruplets(
     edge_count: int,
 ) -> None:
     interaction_count = interaction_edge_index.shape[1]
-    if quadruplet_edge_index.ndim != 2 or quadruplet_edge_index.shape[0] != 2 or quadruplet_edge_index.dtype != torch.long:
-        raise ValueError("batch.gemnet_quadruplet_edge_index must have shape [2, Q] and dtype long")
-    if quadruplet_interaction_index.shape != (quadruplet_edge_index.shape[1],) or quadruplet_interaction_index.dtype != torch.long:
-        raise ValueError("batch.gemnet_quadruplet_interaction_index must have shape [Q] and dtype long")
+    if (
+        quadruplet_edge_index.ndim != 2
+        or quadruplet_edge_index.shape[0] != 2
+        or quadruplet_edge_index.dtype != torch.long
+    ):
+        raise ValueError(
+            "batch.gemnet_quadruplet_edge_index must have shape [2, Q] and dtype long"
+        )
+    if (
+        quadruplet_interaction_index.shape != (quadruplet_edge_index.shape[1],)
+        or quadruplet_interaction_index.dtype != torch.long
+    ):
+        raise ValueError(
+            "batch.gemnet_quadruplet_interaction_index must have shape [Q] and dtype long"
+        )
     ca_edge, db_edge = quadruplet_edge_index
     if ca_edge.numel() == 0:
         return
-    if ca_edge.min() < 0 or db_edge.min() < 0 or ca_edge.max() >= edge_count or db_edge.max() >= edge_count:
+    if (
+        ca_edge.min() < 0
+        or db_edge.min() < 0
+        or ca_edge.max() >= edge_count
+        or db_edge.max() >= edge_count
+    ):
         raise ValueError("GemNet quadruplets contain an invalid embedding-edge ID")
-    if quadruplet_interaction_index.min() < 0 or quadruplet_interaction_index.max() >= interaction_count:
+    if (
+        quadruplet_interaction_index.min() < 0
+        or quadruplet_interaction_index.max() >= interaction_count
+    ):
         raise ValueError("GemNet quadruplets contain an invalid interaction-edge ID")
     if bool((ca_edge[1:] < ca_edge[:-1]).any()):
         raise ValueError("GemNet quadruplets must be sorted by their reducing edge")
@@ -493,8 +552,12 @@ def _validate_quadruplets(
     interaction_source, interaction_target = interaction_edge_index
     c, a = edge_source[ca_edge], edge_target[ca_edge]
     d, b = edge_source[db_edge], edge_target[db_edge]
-    if not torch.equal(a, interaction_target[quadruplet_interaction_index]) or not torch.equal(b, interaction_source[quadruplet_interaction_index]):
-        raise ValueError("GemNet quadruplet endpoints disagree with the interaction edge")
+    if not torch.equal(
+        a, interaction_target[quadruplet_interaction_index]
+    ) or not torch.equal(b, interaction_source[quadruplet_interaction_index]):
+        raise ValueError(
+            "GemNet quadruplet endpoints disagree with the interaction edge"
+        )
     if bool(((a == b) | (a == c) | (a == d) | (b == c) | (b == d) | (c == d)).any()):
         raise ValueError("GemNet quadruplets must contain four distinct atoms")
 

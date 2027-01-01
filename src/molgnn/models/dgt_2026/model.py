@@ -84,8 +84,8 @@ class DGTEmbedder(nn.Module):
         self._build_attn_biases(batch)
         return batch
 
-    def _dense_pairwise_rwse(
-        self,
+    @staticmethod
+    def dense_pairwise_rwse(
         flat_rwse: Tensor,
         node_batch: Tensor,
         num_graphs: int,
@@ -116,7 +116,7 @@ class DGTEmbedder(nn.Module):
     def _build_attn_biases(self, batch) -> None:
         num_graphs = int(batch.batch.max()) + 1
 
-        # --- Atom graph ---
+        # Atom graph
         _, mask = to_dense_batch(batch.x, batch.batch)  # [B, N_max]
         num_nodes = int(mask.shape[1])
         # The transform stores SPDE up to length 8 and RWSE up to 16 steps
@@ -133,7 +133,7 @@ class DGTEmbedder(nn.Module):
             spd_index, batch=batch.batch, edge_attr=spd_emb
         )  # [B, N_max, N_max, dim_h]
         # True pairwise RWSE: bias[b, i, j] = Linear(P^k[b, i, j]).
-        pairwise_rwse = self._dense_pairwise_rwse(
+        pairwise_rwse = self.dense_pairwise_rwse(
             batch.dgt_rwse[:, : self.rwse_steps], batch.batch, num_graphs, num_nodes
         )
         rwse_bias = self.rwse_encoder(pairwise_rwse)  # [B, N_max, N_max, dim_h]
@@ -144,14 +144,10 @@ class DGTEmbedder(nn.Module):
         batch.mask = mask
         batch.attn_mask = attn_mask
 
-        # --- Bond graph ---
-        _, e_mask = to_dense_batch(
-            batch.e, batch.dgt_e_batch, batch_size=num_graphs
-        )
+        # Bond graph
+        _, e_mask = to_dense_batch(batch.e, batch.dgt_e_batch, batch_size=num_graphs)
         e_num_nodes = int(e_mask.shape[1])
-        e2e_spd_lengths = (
-            batch.dgt_e2e_spd_lengths.clamp(max=self.spd_max_length) + 1
-        )
+        e2e_spd_lengths = batch.dgt_e2e_spd_lengths.clamp(max=self.spd_max_length) + 1
         e2e_spd_index, e2e_spd_lengths = add_self_loops(
             batch.dgt_e2e_spd_index,
             e2e_spd_lengths,
@@ -163,7 +159,7 @@ class DGTEmbedder(nn.Module):
             e2e_spd_index, batch=batch.dgt_e_batch, edge_attr=e2e_spd_emb
         )
         # True pairwise RWSE on the bond graph as well.
-        e2e_pairwise_rwse = self._dense_pairwise_rwse(
+        e2e_pairwise_rwse = self.dense_pairwise_rwse(
             batch.dgt_e2e_rwse[:, : self.rwse_steps],
             batch.dgt_e_batch,
             num_graphs,
@@ -198,9 +194,9 @@ class LineGraphReadout(nn.Module):
         graph_pooling: str = "add",
     ) -> None:
         super().__init__()
-        if dim_h % (2 ** head_layers) != 0:
+        if dim_h % (2**head_layers) != 0:
             raise ValueError(
-                f"dim_h={dim_h} must be divisible by 2**head_layers={2 ** head_layers}"
+                f"dim_h={dim_h} must be divisible by 2**head_layers={2**head_layers}"
             )
         if graph_pooling not in ("add", "sum", "mean"):
             raise ValueError("graph_pooling must be 'add'/'sum' or 'mean'")
@@ -209,19 +205,17 @@ class LineGraphReadout(nn.Module):
         self.activation = activation(act)
         self.atom_fc = nn.ModuleList(
             [
-                nn.Linear(dim_h // 2 ** layer, dim_h // 2 ** (layer + 1))
+                nn.Linear(dim_h // 2**layer, dim_h // 2 ** (layer + 1))
                 for layer in range(head_layers)
             ]
         )
         self.bond_fc = nn.ModuleList(
             [
-                nn.Linear(dim_h // 2 ** layer, dim_h // 2 ** (layer + 1))
+                nn.Linear(dim_h // 2**layer, dim_h // 2 ** (layer + 1))
                 for layer in range(head_layers)
             ]
         )
-        self.out_layer = nn.Linear(
-            2 * dim_h // 2 ** head_layers, num_targets
-        )
+        self.out_layer = nn.Linear(2 * dim_h // 2**head_layers, num_targets)
 
     def _pool(self, x: Tensor, index: Tensor, dim_size: int) -> Tensor:
         if self.graph_pooling == "mean":
@@ -329,9 +323,7 @@ class DGT2026(BaseMolecularModel):
             if not isinstance(getattr(batch, name, None), Tensor)
         ]
         if missing:
-            raise ValueError(
-                f"batch is missing tensor field(s): {', '.join(missing)}"
-            )
+            raise ValueError(f"batch is missing tensor field(s): {', '.join(missing)}")
         if batch.x.ndim != 2:
             raise ValueError("batch.x must have shape [N, atom_dim]")
         if batch.edge_index.shape[0] != 2:

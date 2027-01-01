@@ -57,10 +57,9 @@ class PaiNNInteraction(nn.Module):
         delta_scalar, direction_gate, state_gate = filtered.split(
             self.hidden_dim, dim=-1
         )
-        messages_vector = (
-            directions.unsqueeze(-1) * direction_gate.unsqueeze(1)
-            + vector[source] * state_gate.unsqueeze(1)
-        )
+        messages_vector = directions.unsqueeze(-1) * direction_gate.unsqueeze(
+            1
+        ) + vector[source] * state_gate.unsqueeze(1)
         delta_scalar = scatter(
             delta_scalar, target, dim=0, dim_size=scalar.shape[0], reduce="sum"
         )
@@ -73,17 +72,26 @@ class PaiNNInteraction(nn.Module):
 class PaiNNMixing(nn.Module):
     """One residual intra-atomic scalar/vector update block."""
 
-    def __init__(self, hidden_dim: int, epsilon: float = PAINN_EPS) -> None:
+    def __init__(
+        self,
+        hidden_dim: int,
+        epsilon: float = PAINN_EPS,
+        *,
+        context_first: bool = False,
+    ) -> None:
         super().__init__()
         if epsilon <= 0:
             raise ValueError("epsilon must be positive")
         self.hidden_dim = hidden_dim
         self.epsilon = float(epsilon)
-        self.vector_projection = PaiNNDense(hidden_dim, 2 * hidden_dim, bias=False)
+        if not context_first:
+            self.vector_projection = PaiNNDense(hidden_dim, 2 * hidden_dim, bias=False)
         self.context = nn.Sequential(
             PaiNNDense(2 * hidden_dim, hidden_dim, activation=nn.SiLU()),
             PaiNNDense(hidden_dim, 3 * hidden_dim),
         )
+        if context_first:
+            self.vector_projection = PaiNNDense(hidden_dim, 2 * hidden_dim, bias=False)
 
     def forward(self, scalar: Tensor, vector: Tensor) -> tuple[Tensor, Tensor]:
         projected = self.vector_projection(vector)
@@ -98,4 +106,4 @@ class PaiNNMixing(nn.Module):
         return scalar + delta_scalar + scalar_vector, vector + delta_vector
 
 
-__all__ = ["PaiNNInteraction", "PaiNNMixing", "PaiNNDense"]
+__all__ = ["PaiNNDense", "PaiNNInteraction", "PaiNNMixing"]

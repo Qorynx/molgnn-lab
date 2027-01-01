@@ -16,13 +16,14 @@ from .constants import (
     PAINN_MAX_ATOMIC_NUMBER,
     PAINN_NUM_RBF,
 )
-from .layers import PaiNNInteraction, PaiNNMixing, PaiNNDense
+from .layers import PaiNNDense, PaiNNInteraction, PaiNNMixing
 from .radial import CosineCutoff, build_radial_basis
 
 
 class PaiNN(BaseMolecularModel):
     """PaiNN scalar/vector message-passing model over a 3-D radius graph."""
 
+    context_first = False
     required_batch_fields = (
         "atomic_number",
         "pos",
@@ -75,14 +76,14 @@ class PaiNN(BaseMolecularModel):
             radial_basis, cutoff=self.cutoff, num_rbf=num_rbf
         )
         self.cutoff_fn = CosineCutoff(self.cutoff)
-        self.filter_net = PaiNNDense(
-            num_rbf, num_interactions * 3 * hidden_dim
-        )
+        self.filter_net = PaiNNDense(num_rbf, num_interactions * 3 * hidden_dim)
         self.interactions = nn.ModuleList(
             PaiNNInteraction(hidden_dim) for _ in range(num_interactions)
         )
         self.mixing = nn.ModuleList(
-            PaiNNMixing(hidden_dim, epsilon=self.epsilon)
+            PaiNNMixing(
+                hidden_dim, epsilon=self.epsilon, context_first=self.context_first
+            )
             for _ in range(num_interactions)
         )
         self.output_network = nn.Sequential(
@@ -96,7 +97,7 @@ class PaiNN(BaseMolecularModel):
         atomic_number, pos, edge_index, graph_batch, num_graphs = self._validate_batch(
             batch
         )
-        scalar, vector = self._encode(atomic_number, pos, edge_index)
+        scalar, _vector = self._encode(atomic_number, pos, edge_index)
         atom_outputs = self.output_network(scalar)
         return scatter(
             atom_outputs,
@@ -119,7 +120,9 @@ class PaiNN(BaseMolecularModel):
             retain_graph=True,
             allow_unused=True,
         )[0]
-        forces = torch.zeros_like(batch.pos) if coordinate_grad is None else -coordinate_grad
+        forces = (
+            torch.zeros_like(batch.pos) if coordinate_grad is None else -coordinate_grad
+        )
         return prediction, forces
 
     def _encode(
@@ -154,9 +157,13 @@ class PaiNN(BaseMolecularModel):
     def _validate_batch(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        values = tuple(getattr(batch, name, None) for name in self.required_batch_fields)
+        values = tuple(
+            getattr(batch, name, None) for name in self.required_batch_fields
+        )
         if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(self.required_batch_fields)} tensors")
+            raise ValueError(
+                f"batch must provide {', '.join(self.required_batch_fields)} tensors"
+            )
         atomic_number, pos, edge_index, graph_batch = values
         assert isinstance(atomic_number, Tensor)
         assert isinstance(pos, Tensor)
@@ -199,10 +206,14 @@ class PaiNN(BaseMolecularModel):
             raise ValueError("batch.painn_edge_index must not contain duplicate edges")
         reverse = target * pos.shape[0] + source
         if not bool(torch.isin(reverse, encoded).all()):
-            raise ValueError("batch.painn_edge_index must contain reciprocal radius edges")
+            raise ValueError(
+                "batch.painn_edge_index must contain reciprocal radius edges"
+            )
         distances = torch.linalg.vector_norm(pos[source] - pos[target], dim=-1)
         if bool((distances >= self.cutoff).any()):
-            raise ValueError("batch.painn_edge_index contains an edge outside the fixed cutoff")
+            raise ValueError(
+                "batch.painn_edge_index contains an edge outside the fixed cutoff"
+            )
         if bool((distances <= self.epsilon).any()):
             raise ValueError("batch.painn_edge_index contains a coincident atom pair")
 

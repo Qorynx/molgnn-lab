@@ -22,9 +22,12 @@ from .layers import (
     RUNTIME_CHIRALITY_TAG,
 )
 
-CHECKPOINT_DIR = Path(__file__).resolve().parents[4] / "pretrained" / "pretrain_gnns_2020"
+CHECKPOINT_DIR = (
+    Path(__file__).resolve().parents[4] / "pretrained" / "pretrain_gnns_2020"
+)
 
 EXPECTED_CHECKSUMS: dict[str, str] = {
+    "supervised": "E4EBD9FECFAB674966D7C67125B028C55A4E423FBA3DB4E6ECB18E027F17B080",
     "contextpred": "9538CEF4C19EA734BE8490A8EDA8E17F9CB5DF76A77EF069C6A8D5F5B8195564",
     "masking": "77DD7F4EEEB16200BE1D001411972D0EDB04BD406023CA8AB4EAA18F772AA9E4",
     "supervised_contextpred": "107197F159E9A26ED9A026B655560AC341D2D7DDEC4A8D2540E83C9F87E256AC",
@@ -52,10 +55,8 @@ def resolve_checkpoint_path(
 
     if checkpoint_path is not None:
         if variant not in {None, "none"}:
-            raise CheckpointError(
-                "variant and checkpoint_path are mutually exclusive"
-            )
-        return Path(checkpoint_path), "explicit"
+            raise CheckpointError("variant and checkpoint_path are mutually exclusive")
+        return Path(checkpoint_path).expanduser(), "explicit"
     if variant is not None and variant != "none":
         if variant not in EXPECTED_CHECKSUMS:
             raise CheckpointError(f"unknown pretrained variant {variant!r}")
@@ -63,8 +64,12 @@ def resolve_checkpoint_path(
     return None, "scratch"
 
 
-def _validate_and_adapt(state: dict[str, torch.Tensor], emb_dim: int) -> dict[str, torch.Tensor]:
-    non_tensors = [key for key, value in state.items() if not isinstance(value, torch.Tensor)]
+def _validate_and_adapt(
+    state: dict[str, torch.Tensor], emb_dim: int
+) -> dict[str, torch.Tensor]:
+    non_tensors = [
+        key for key, value in state.items() if not isinstance(value, torch.Tensor)
+    ]
     if non_tensors:
         raise CheckpointError(f"non-tensor entries in checkpoint: {non_tensors[:4]}")
     if len(state) != EXPECTED_TENSOR_COUNT:
@@ -84,7 +89,9 @@ def _validate_and_adapt(state: dict[str, torch.Tensor], emb_dim: int) -> dict[st
         value = state.get(key)
         if not isinstance(value, torch.Tensor) or tuple(value.shape) != shape:
             found = None if not isinstance(value, torch.Tensor) else tuple(value.shape)
-            raise CheckpointError(f"unexpected schema at '{key}': expected {shape}, found {found}")
+            raise CheckpointError(
+                f"unexpected schema at '{key}': expected {shape}, found {found}"
+            )
 
     adapted = dict(state)
     official_rows = state["x_embedding2.weight"]
@@ -121,7 +128,11 @@ def load_pretrained_encoder(
             actual_sha256,
         )
         resolved_variant = next(
-            (name for name, value in EXPECTED_CHECKSUMS.items() if value == actual_sha256),
+            (
+                name
+                for name, value in EXPECTED_CHECKSUMS.items()
+                if value == actual_sha256
+            ),
             "explicit-unmatched",
         )
     if actual_sha256 != expected:
@@ -161,7 +172,7 @@ def load_pretrained_encoder(
         "variant": resolved_variant,
         "sha256": actual_sha256,
         "loaded_tensors": len(adapted),
-        "chirality_adapted": True,
+        "chirality_adapted": encoder_chirality != OFFICIAL_CHIRALITY_TAG,
     }
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from molgnn import runner
@@ -167,7 +168,12 @@ def fit(model, loaders, task_adapter, training, *, device, target_names, on_epoc
     assert run_results["split"]
     assert run_results["training"]["epochs"]
     first_epoch = run_results["training"]["epochs"][0]
-    assert set(first_epoch) == {"epoch", "loss", "metrics"}
+    assert set(first_epoch) == {"epoch", "loss", "metrics", "objective_terms"}
+    head = first_epoch["objective_terms"]["head_0"]
+    assert head["denominator"] > 0 and head["coefficient"] == 1.0
+    assert head["numerator"] / head["denominator"] == pytest.approx(
+        first_epoch["loss"]["train_optimization_loss"]
+    )
     assert first_epoch["loss"]
     assert first_epoch["metrics"]
     assert not (run_dir / "split.csv").exists()
@@ -175,14 +181,15 @@ def fit(model, loaders, task_adapter, training, *, device, target_names, on_epoc
     assert not (run_dir / "metrics_history.csv").exists()
     assert (run_dir / "test_predictions.csv").is_file()
     aggregate = json.loads(
-        (tmp_path / "file_hooks" / "aggregate_metrics.json").read_text(
-            encoding="utf-8"
-        )
+        (tmp_path / "file_hooks" / "aggregate_metrics.json").read_text(encoding="utf-8")
     )
     assert aggregate["schema_version"] == 1
     assert aggregate["artifact_type"] == "evaluation_aggregate"
     assert aggregate["status"] == "completed"
-    assert aggregate["protocol"]["aggregation_unit"] == "independent_seed_run"
+    assert (
+        aggregate["protocol"]["aggregation_unit"]
+        == "training_seed_with_recorded_partition"
+    )
     assert aggregate["protocol"]["epoch_values_aggregated"] is False
     assert aggregate["protocol"]["standard_deviation"] == {
         "ddof": 1,
@@ -205,14 +212,16 @@ def test_train_without_hooks_keeps_default_runtime_metadata(
     tmp_path: Path, monkeypatch
 ) -> None:
     config = _write_config(tmp_path, name="default_hooks")
-    original_load_dataset = runner.load_dataset
+    from molgnn import run_preparation
+
+    original_load_dataset = run_preparation.load_dataset
     loaded_sources: list[str] = []
 
     def capture_dataset_source(data_config, task_config, **kwargs):
         loaded_sources.append(data_config.source)
         return original_load_dataset(data_config, task_config, **kwargs)
 
-    monkeypatch.setattr(runner, "load_dataset", capture_dataset_source)
+    monkeypatch.setattr(run_preparation, "load_dataset", capture_dataset_source)
 
     assert main(["train", "--config", str(config)]) == 0
 
@@ -239,6 +248,7 @@ def test_paper_style_aggregate_uses_sample_std_across_seed_runs(
             "checkpoint_epoch": 4,
             "sample_count": 10,
             "rmse": value,
+            "r2/partial": None if seed == 1 else 0.75,
         }
         for seed, value in ((1, 1.0), (2, 2.0), (3, 3.0))
     ]
@@ -252,7 +262,10 @@ def test_paper_style_aggregate_uses_sample_std_across_seed_runs(
         configured_seeds=(1, 2, 3),
     )
 
-    rmse = aggregate["models"]["gcn_baseline"]["metrics"]["rmse"]
+    model = aggregate["models"]["gcn_baseline"]
+    assert model["metrics"]["r2/partial"]["count"] == 2
+    assert "r2/partial" not in model["runs"][0]["metrics"]
+    rmse = model["metrics"]["rmse"]
     assert rmse == {
         "count": 3,
         "mean": 2.0,

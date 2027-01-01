@@ -22,7 +22,14 @@ from .constants import (
     VISNET_NUM_RBF,
 )
 from .geometry import VecLayerNorm, spherical_harmonics
-from .layers import Dense, EdgeEmbedding, GatedEquivariantBlock, NeighborEmbedding, ViSMP, build_activation
+from .layers import (
+    Dense,
+    EdgeEmbedding,
+    GatedEquivariantBlock,
+    NeighborEmbedding,
+    ViSMP,
+    build_activation,
+)
 from .radial import build_radial_basis
 
 
@@ -147,14 +154,18 @@ class ViSNet(BaseMolecularModel):
         else:
             self.output_blocks = nn.ModuleList()
             self.scalar_output = nn.Sequential(
-                Dense(hidden_dim, hidden_dim // 2, activation=build_activation(activation)),
+                Dense(
+                    hidden_dim, hidden_dim // 2, activation=build_activation(activation)
+                ),
                 Dense(hidden_dim // 2, num_targets),
             )
 
     def forward(self, batch: Batch) -> Tensor:
         """Return raw graph predictions with shape ``[B, num_targets]``."""
 
-        atomic_number, pos, edge_index, graph_batch, num_graphs = self._validate_batch(batch)
+        atomic_number, pos, edge_index, graph_batch, num_graphs = self._validate_batch(
+            batch
+        )
         scalar, vector = self._encode(atomic_number, pos, edge_index)
         if self.scalar_output is None:
             for block in self.output_blocks:
@@ -203,7 +214,9 @@ class ViSNet(BaseMolecularModel):
             retain_graph=True,
             allow_unused=True,
         )[0]
-        return prediction, -torch.zeros_like(batch.pos) if coordinate_grad is None else -coordinate_grad
+        return prediction, -torch.zeros_like(
+            batch.pos
+        ) if coordinate_grad is None else -coordinate_grad
 
     def _encode(
         self, atomic_number: Tensor, pos: Tensor, edge_index: Tensor
@@ -221,13 +234,18 @@ class ViSNet(BaseMolecularModel):
             direction_xyz = direction_xyz.index_copy(
                 0,
                 non_self_index,
-                non_self_displacement / non_self_distances.clamp_min(VISNET_EPS).unsqueeze(-1),
+                non_self_displacement
+                / non_self_distances.clamp_min(VISNET_EPS).unsqueeze(-1),
             )
         directions = spherical_harmonics(direction_xyz, self.lmax)
         radial = self.distance_expansion(distances)
         scalar = self.atom_embedding(atomic_number)
-        scalar = self.neighbor_embedding(atomic_number, scalar, edge_index, distances, radial)
-        vector = scalar.new_zeros((scalar.shape[0], self.representation_dim, self.hidden_dim))
+        scalar = self.neighbor_embedding(
+            atomic_number, scalar, edge_index, distances, radial
+        )
+        vector = scalar.new_zeros(
+            (scalar.shape[0], self.representation_dim, self.hidden_dim)
+        )
         edge_attr = self.edge_embedding(scalar, edge_index, radial)
         for block in self.blocks:
             scalar_update, vector_update, edge_update = block(
@@ -242,9 +260,13 @@ class ViSNet(BaseMolecularModel):
     def _validate_batch(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        values = tuple(getattr(batch, name, None) for name in self.required_batch_fields)
+        values = tuple(
+            getattr(batch, name, None) for name in self.required_batch_fields
+        )
         if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(self.required_batch_fields)} tensors")
+            raise ValueError(
+                f"batch must provide {', '.join(self.required_batch_fields)} tensors"
+            )
         atomic_number, pos, edge_index, graph_batch = values
         assert isinstance(atomic_number, Tensor)
         assert isinstance(pos, Tensor)
@@ -258,7 +280,9 @@ class ViSNet(BaseMolecularModel):
             or atomic_number.min() < 1
             or atomic_number.max() > self.max_atomic_number
         ):
-            raise ValueError("batch.atomic_number must contain valid element IDs with shape [N]")
+            raise ValueError(
+                "batch.atomic_number must contain valid element IDs with shape [N]"
+            )
         if pos.shape != (node_count, 3) or pos.dtype != torch.float32:
             raise ValueError("batch.pos must have shape [N, 3] and dtype torch.float32")
         if not bool(torch.isfinite(pos).all()):
@@ -278,23 +302,33 @@ class ViSNet(BaseMolecularModel):
     def _validate_spatial_edges(self, pos: Tensor, edge_index: Tensor) -> None:
         source, target = edge_index
         if source.numel() == 0:
-            raise ValueError("batch.visnet_edge_index must include one self-loop per atom")
+            raise ValueError(
+                "batch.visnet_edge_index must include one self-loop per atom"
+            )
         encoded = source * pos.shape[0] + target
         if torch.unique(encoded).numel() != encoded.numel():
             raise ValueError("batch.visnet_edge_index must not contain duplicate edges")
         self_loops = source == target
         self_loop_count = torch.bincount(source[self_loops], minlength=pos.shape[0])
         if not bool(torch.equal(self_loop_count, torch.ones_like(self_loop_count))):
-            raise ValueError("batch.visnet_edge_index must include exactly one self-loop per atom")
+            raise ValueError(
+                "batch.visnet_edge_index must include exactly one self-loop per atom"
+            )
         incoming = torch.bincount(target, minlength=pos.shape[0])
         if bool((incoming > self.max_neighbors).any()):
-            raise ValueError("batch.visnet_edge_index exceeds the fixed incoming-neighbor cap")
+            raise ValueError(
+                "batch.visnet_edge_index exceeds the fixed incoming-neighbor cap"
+            )
         non_self = ~self_loops
         if not bool(non_self.any()):
             return
-        distances = torch.linalg.vector_norm(pos[source[non_self]] - pos[target[non_self]], dim=-1)
+        distances = torch.linalg.vector_norm(
+            pos[source[non_self]] - pos[target[non_self]], dim=-1
+        )
         if bool((distances >= self.cutoff).any()):
-            raise ValueError("batch.visnet_edge_index contains an edge outside the fixed cutoff")
+            raise ValueError(
+                "batch.visnet_edge_index contains an edge outside the fixed cutoff"
+            )
         if bool((distances <= VISNET_EPS).any()):
             raise ValueError("batch.visnet_edge_index contains a coincident atom pair")
 

@@ -64,9 +64,9 @@ def build_pvd_radius_graph(
             sources = local_ids[valid]
             if sources.numel() > max_num_neighbors:
                 # Stable sort retains ascending source indices for exact ties.
-                order = torch.argsort(
-                    distances[sources, target], stable=True
-                )[:max_num_neighbors]
+                order = torch.argsort(distances[sources, target], stable=True)[
+                    :max_num_neighbors
+                ]
                 sources = sources[order]
             if sources.numel():
                 source_parts.append(node_index[sources])

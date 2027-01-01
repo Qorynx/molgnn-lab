@@ -29,7 +29,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import Tensor, nn
-from torch_geometric.utils import scatter
+from torch_geometric.utils import scatter, softmax
 
 
 class LayerNormMLP(nn.Module):
@@ -231,6 +231,7 @@ class LocalMPNN(nn.Module):
         edge_dropout: float = 0.0,
         global_dropout: float = 0.0,
         graph_dropout: float = 0.0,
+        skip_global: bool = False,
     ) -> None:
         super().__init__()
         for value, name in (
@@ -272,11 +273,15 @@ class LocalMPNN(nn.Module):
             hidden_dim=node_hidden_dim,
             dropout=dropout,
         )
-        self.global_model = LayerNormMLP(
-            global_dim + node_dim + edge_dim,
-            global_dim,
-            hidden_dim=global_hidden_dim,
-            dropout=dropout,
+        self.global_model = (
+            None
+            if skip_global
+            else LayerNormMLP(
+                global_dim + node_dim + edge_dim,
+                global_dim,
+                hidden_dim=global_hidden_dim,
+                dropout=dropout,
+            )
         )
         self.node_graph_dropout = GraphDropout(graph_dropout)
         self.edge_graph_dropout = GraphDropout(graph_dropout)
@@ -345,25 +350,17 @@ class LocalMPNN(nn.Module):
         )
         node_proposal = self.node_model(node_input)
 
-        proposed_nodes_by_graph = scatter(
-            node_proposal,
-            graph_batch,
-            dim=0,
-            dim_size=num_graphs,
-            reduce="sum",
-        )
-        proposed_edges_by_graph = scatter(
-            edge_proposal,
-            edge_batch,
-            dim=0,
-            dim_size=num_graphs,
-            reduce="sum",
-        )
-        global_proposal = self.global_model(
-            torch.cat(
-                (globals_, proposed_nodes_by_graph, proposed_edges_by_graph), dim=-1
+        global_proposal = torch.zeros_like(globals_)
+        if self.global_model is not None:
+            pooled_nodes = scatter(
+                node_proposal, graph_batch, dim=0, dim_size=num_graphs, reduce="sum"
             )
-        )
+            pooled_edges = scatter(
+                edge_proposal, edge_batch, dim=0, dim_size=num_graphs, reduce="sum"
+            )
+            global_proposal = self.global_model(
+                torch.cat((globals_, pooled_nodes, pooled_edges), dim=-1)
+            )
 
         updated_nodes = nodes + self.node_output_dropout(
             self.node_graph_dropout(node_proposal, graph_batch, num_graphs=num_graphs)
@@ -371,9 +368,11 @@ class LocalMPNN(nn.Module):
         updated_edges = edges + self.edge_graph_dropout(
             edge_proposal, edge_batch, num_graphs=num_graphs
         )
-        updated_globals = globals_ + self.global_output_dropout(
-            self.global_graph_dropout(global_proposal, num_graphs=num_graphs)
-        )
+        updated_globals = globals_
+        if self.global_model is not None:
+            updated_globals = globals_ + self.global_output_dropout(
+                self.global_graph_dropout(global_proposal, num_graphs=num_graphs)
+            )
         return LocalMPNNOutput(
             node_proposal=node_proposal,
             edge_proposal=edge_proposal,
@@ -405,6 +404,7 @@ class BiasedSelfAttention(nn.Module):
         max_spd: int,
         *,
         dropout: float = 0.0,
+        shared_bias: bool = False,
     ) -> None:
         super().__init__()
         _positive_int(node_dim, "node_dim")
@@ -425,8 +425,28 @@ class BiasedSelfAttention(nn.Module):
         self.value_projection = nn.Linear(node_dim, node_dim)
         self.output_projection = nn.Linear(node_dim, node_dim)
         # Index 0 is the unreachable bucket; index 1 is distance 0.
-        self.spatial_bias = nn.Embedding(max_spd + 2, num_heads)
+        self.spatial_bias = (
+            None if shared_bias else nn.Embedding(max_spd + 2, num_heads)
+        )
         self.attention_dropout = nn.Dropout(float(dropout))
+
+    def _pair_attention(
+        self, nodes: Tensor, pair_index: Tensor, bias: Tensor
+    ) -> Tensor:
+        query_index, key_index = pair_index
+        shape = (len(nodes), self.num_heads, self.head_dim)
+        query = self.query_projection(nodes).view(shape)
+        key = self.key_projection(nodes).view(shape)
+        value = self.value_projection(nodes).view(shape)
+        scores = (query[query_index] * key[key_index]).sum(-1) * self.scale + bias
+        weights = self.attention_dropout(
+            softmax(scores, query_index, num_nodes=len(nodes))
+        )
+        messages = weights.unsqueeze(-1) * value[key_index]
+        context = scatter(
+            messages, query_index, dim=0, dim_size=len(nodes), reduce="sum"
+        )
+        return self.output_projection(context.flatten(1))
 
     def forward(
         self,
@@ -434,9 +454,17 @@ class BiasedSelfAttention(nn.Module):
         graph_batch: Tensor,
         pair_index: Tensor,
         spd: Tensor,
+        pair_bias: Tensor | None = None,
     ) -> Tensor:
         """Return graph-local attention proposals with shape ``[N, node_dim]``."""
 
+        if self.spatial_bias is None:
+            if pair_bias is None or pair_bias.shape != (
+                pair_index.size(1),
+                self.num_heads,
+            ):
+                raise ValueError("Expected shared GPS++ pair bias [pairs, heads]")
+            return self._pair_attention(nodes, pair_index, pair_bias)
         num_graphs, ptr = _validate_attention_inputs(
             nodes,
             graph_batch,
@@ -545,6 +573,8 @@ class GPSPlusPlusBlock(nn.Module):
         attention_dropout: float = 0.0,
         graph_dropout: float = 0.0,
         local_graph_dropout: float = 0.0,
+        skip_global: bool = False,
+        shared_bias: bool = False,
     ) -> None:
         super().__init__()
         for value, name in (
@@ -590,12 +620,14 @@ class GPSPlusPlusBlock(nn.Module):
             edge_dropout=edge_dropout,
             global_dropout=global_dropout,
             graph_dropout=local_graph_dropout,
+            skip_global=skip_global,
         )
         self.attention = BiasedSelfAttention(
             node_dim,
             num_heads,
             max_spd,
             dropout=attention_dropout,
+            shared_bias=shared_bias,
         )
         self.local_norm = nn.LayerNorm(node_dim)
         self.attention_norm = nn.LayerNorm(node_dim)
@@ -618,6 +650,7 @@ class GPSPlusPlusBlock(nn.Module):
         graph_batch: Tensor,
         pair_index: Tensor,
         spd: Tensor,
+        pair_bias: Tensor | None = None,
     ) -> GPSPlusPlusBlockOutput:
         """Apply the source-ordered GPS++ local/global/FFN computation."""
 
@@ -625,7 +658,12 @@ class GPSPlusPlusBlock(nn.Module):
         local = self.local_mpnn(nodes, edges, globals_, edge_index, graph_batch)
         local_nodes = self.local_norm(self.local_output_dropout(local.nodes))
 
-        attention_proposal = self.attention(nodes, graph_batch, pair_index, spd)
+        if pair_bias is None:
+            attention_proposal = self.attention(nodes, graph_batch, pair_index, spd)
+        else:
+            attention_proposal = self.attention(
+                nodes, graph_batch, pair_index, spd, pair_bias=pair_bias
+            )
         attention_proposal = self.attention_graph_dropout(
             self.attention_output_dropout(attention_proposal), graph_batch
         )

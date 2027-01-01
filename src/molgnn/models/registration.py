@@ -3,53 +3,97 @@
 from __future__ import annotations
 
 from ..registry import available_models, register_model
-from .taxonomy import BUILTIN_TAXONOMY
 from .ampnn_emnn_2020.ampnn import AMPNN
 from .ampnn_emnn_2020.emnn import EMNN
+from .ampnn_emnn_2020.profiles import AMPNN_PROFILE, EMNN_PROFILE
 from .attentivefp_2020 import AttentiveFP
+from .attentivefp_profiles import ATTENTIVEFP_PROFILES
 from .chemrl_gem_2022 import ChemRLGEM
+from .chemrl_gem_2022.profiles import GEM_PROFILES
 from .dgt_2026 import DGT2026
+from .dgt_2026.profiles import DGT_PROFILES
 from .dimenet_2020 import DimeNet2020
+from .dimenet_2020.profiles import DIMENET_PROFILE
 from .dimenet_pp_2020 import DimeNetPlusPlus2020
+from .dimenet_pp_2020.profiles import DIMENET_PP_PROFILE
 from .dmpnn_2024 import DMPNN
+from .dmpnn_2024.profiles import DMPNN_PROFILES
 from .egnn_2021 import EGNN
+from .egnn_2021.profiles import EGNN_PROFILES
 from .eqgat_2022 import EQGAT
+from .eqgat_2022.profiles import EQGAT_PROFILE
 from .equiformer_2023 import Equiformer
+from .equiformer_2023.profiles import EQUIFORMER_PROFILES
 from .ewaldmp_2023 import EwaldMP
+from .ewaldmp_2023.profiles import EWALD_PROFILES
 from .fragnet_2026 import FragNet
+from .fragnet_2026.profiles import FRAGNET_PROFILES
 from .gcn_baseline import GCNBaseline
 from .gemnet_2021 import GemNetQ, GemNetT
+from .gemnet_2021.profiles import GEMNET_Q_PROFILE, GEMNET_T_PROFILE
 from .gpspp_2023 import GPSPlusPlus
+from .gpspp_2023.profiles import GPSPP_PROFILES
 from .graphmvp_2022 import GraphMVP
+from .graphmvp_2022.profiles import GRAPHMVP_PROFILES
 from .graphormer_2021 import Graphormer
+from .graphormer_2021.profiles import GRAPHORMER_PROFILE
 from .grover_2021 import GROVER
+from .grover_2021.profiles import grover_profiles
 from .hignn_2023 import HiGNN
+from .hignn_2023.profiles import HIGNN_PROFILES
 from .himnet_2026 import HimNet
+from .himnet_2026.profiles import HIMNET_PROFILES
 from .himol_2023 import HiMol
+from .himol_2023.profiles import HIMOL_PROFILES
 from .hmgnn_2020 import HMGNN
+from .hmgnn_2020.profiles import HMGNN_PROFILES
 from .kpgt_2022 import KPGT
+from .kpgt_2022.profiles import KPGT_PROFILES
 from .mat_2020 import MAT
+from .mat_2020.profiles import MAT_PROFILES
 from .mgcn_2019 import MGCN
+from .mgcn_2019.profiles import MGCN_ALCHEMY
 from .molclr_2022.model import MolCLRGCN, MolCLRGIN
+from .molclr_2022.profiles import molclr_profiles
 from .molebert_2023 import MoleBERT
+from .molebert_2023.profiles import MOLEBERT_PROFILE
 from .molecular_graph_embedding_2017 import MolecularGraphEmbedding
+from .molecular_graph_embedding_2017.profiles import MGE_PROFILES
 from .mpnn_2017 import MPNN, MPNNDistanceBins3D
+from .mpnn_2017.profiles import MPNN_BOND_PROFILE, MPNN_DISTANCE_PROFILE
 from .mvgnn_2020 import MVGNNcross
+from .mvgnn_2020.profiles import MVGNN_PROFILES
 from .mxmnet_2020 import MXMNet2020
+from .mxmnet_2020.profiles import MXMNET_PROFILES
 from .neural_fingerprint_2015 import NeuralFingerprint
+from .neural_fingerprint_2015.profiles import NEURAL_FP_PROFILE
 from .painn_2021 import PaiNN
+from .painn_2021.profiles import PAINN_PROFILES
 from .potentialnet_2018 import PotentialNet
+from .potentialnet_2018.profiles import POTENTIALNET_DGL
 from .pretrain_gnns_2020 import PretrainGNNs
+from .pretrain_gnns_2020.profiles import PRETRAIN_GNNS_PROFILE
 from .pvd_2023 import PVDTorchMDET
+from .pvd_2023.profiles import PVD_PROFILES
 from .resgat_2024 import ResGAT
+from .resgat_2024.profiles import RESGAT_PROFILE
 from .schnet_2017 import SchNet
+from .schnet_2017.profiles import SCHNET_PROFILES
 from .spherenet_2022 import SphereNet2022
+from .spherenet_2022.profiles import SPHERENET_PROFILES
+from .taxonomy import BUILTIN_TAXONOMY
 from .three_d_infomax_2022 import ThreeDInfomax
+from .three_d_infomax_2022.profiles import INFOMAX_PROFILES
 from .transformer_m_2023 import TransformerM
+from .transformer_m_2023.profiles import TRANSFORMER_M_PROFILES
 from .trimnet_2020 import TrimNet2020
+from .trimnet_2020.profiles import TRIMNET_PROFILES
 from .unimol_2023 import UniMol
+from .unimol_2023.profiles import UNIMOL_PROFILES
 from .visnet_2023 import ViSNet
+from .visnet_2023.profiles import VISNET_PROFILES
 from .weave_2016 import Weave
+from .weave_2016.profiles import WEAVE_PROFILES
 
 
 def register_builtin_models() -> None:
@@ -70,6 +114,8 @@ def register_builtin_models() -> None:
         register_model(
             "neural_fingerprint",
             taxonomy=BUILTIN_TAXONOMY["neural_fingerprint"],
+            profiles=(NEURAL_FP_PROFILE,),
+            batch_dependent=True,
             required_batch_fields=NeuralFingerprint.required_batch_fields,
             graph_transform_name="neural_fingerprint_inputs",
             transform_output_fields=("neural_fp_x", "neural_fp_edge_attr"),
@@ -81,6 +127,7 @@ def register_builtin_models() -> None:
         register_model(
             "attentivefp",
             taxonomy=BUILTIN_TAXONOMY["attentivefp"],
+            profiles=ATTENTIVEFP_PROFILES,
             required_batch_fields=AttentiveFP.required_batch_fields,
             prediction_reducer_name="identity",
             benchmark_order=20,
@@ -89,6 +136,7 @@ def register_builtin_models() -> None:
         register_model(
             "ampnn",
             taxonomy=BUILTIN_TAXONOMY["ampnn"],
+            profiles=(AMPNN_PROFILE,),
             required_batch_fields=AMPNN.required_batch_fields,
             graph_transform_name="ampnn_edge_types",
             transform_output_fields=("ampnn_edge_type",),
@@ -99,6 +147,7 @@ def register_builtin_models() -> None:
         register_model(
             "dmpnn",
             taxonomy=BUILTIN_TAXONOMY["dmpnn"],
+            profiles=DMPNN_PROFILES,
             required_batch_fields=DMPNN.required_batch_fields,
             graph_transform_name="directed_edges",
             prediction_reducer_name="identity",
@@ -108,6 +157,7 @@ def register_builtin_models() -> None:
         register_model(
             "dimenet",
             taxonomy=BUILTIN_TAXONOMY["dimenet"],
+            profiles=(DIMENET_PROFILE,),
             required_batch_fields=DimeNet2020.required_batch_fields,
             graph_transform_name="dimenet_inputs",
             transform_output_fields=(
@@ -124,6 +174,7 @@ def register_builtin_models() -> None:
         register_model(
             "dgt",
             taxonomy=BUILTIN_TAXONOMY["dgt"],
+            profiles=DGT_PROFILES,
             required_batch_fields=DGT2026.required_batch_fields,
             graph_transform_name="dgt_inputs",
             transform_output_fields=(
@@ -147,6 +198,7 @@ def register_builtin_models() -> None:
         register_model(
             "dimenet_pp",
             taxonomy=BUILTIN_TAXONOMY["dimenet_pp"],
+            profiles=(DIMENET_PP_PROFILE,),
             required_batch_fields=DimeNetPlusPlus2020.required_batch_fields,
             graph_transform_name="dimenet_inputs",
             transform_output_fields=(
@@ -163,6 +215,7 @@ def register_builtin_models() -> None:
         register_model(
             "gemnet_t",
             taxonomy=BUILTIN_TAXONOMY["gemnet_t"],
+            profiles=(GEMNET_T_PROFILE,),
             required_batch_fields=GemNetT.required_batch_fields,
             graph_transform_name="gemnet_t_inputs",
             transform_output_fields=(
@@ -182,6 +235,7 @@ def register_builtin_models() -> None:
         register_model(
             "gemnet_q",
             taxonomy=BUILTIN_TAXONOMY["gemnet_q"],
+            profiles=(GEMNET_Q_PROFILE,),
             required_batch_fields=GemNetQ.required_batch_fields,
             graph_transform_name="gemnet_q_inputs",
             transform_output_fields=(
@@ -204,6 +258,7 @@ def register_builtin_models() -> None:
         register_model(
             "schnet",
             taxonomy=BUILTIN_TAXONOMY["schnet"],
+            profiles=SCHNET_PROFILES,
             required_batch_fields=SchNet.required_batch_fields,
             graph_transform_name="schnet_inputs",
             transform_output_fields=(
@@ -221,6 +276,7 @@ def register_builtin_models() -> None:
         register_model(
             "eqgat",
             taxonomy=BUILTIN_TAXONOMY["eqgat"],
+            profiles=(EQGAT_PROFILE,),
             required_batch_fields=EQGAT.required_batch_fields,
             graph_transform_name="eqgat_inputs",
             transform_output_fields=(
@@ -238,6 +294,7 @@ def register_builtin_models() -> None:
         register_model(
             "hmgnn",
             taxonomy=BUILTIN_TAXONOMY["hmgnn"],
+            profiles=HMGNN_PROFILES,
             required_batch_fields=HMGNN.required_batch_fields,
             graph_transform_name="hmgnn_inputs",
             transform_output_fields=(
@@ -257,6 +314,7 @@ def register_builtin_models() -> None:
         register_model(
             "equiformer",
             taxonomy=BUILTIN_TAXONOMY["equiformer"],
+            profiles=EQUIFORMER_PROFILES,
             required_batch_fields=Equiformer.required_batch_fields,
             graph_transform_name="equiformer_inputs",
             transform_output_fields=(
@@ -274,6 +332,7 @@ def register_builtin_models() -> None:
         register_model(
             "painn",
             taxonomy=BUILTIN_TAXONOMY["painn"],
+            profiles=PAINN_PROFILES,
             required_batch_fields=PaiNN.required_batch_fields,
             graph_transform_name="painn_inputs",
             transform_output_fields=(
@@ -291,23 +350,24 @@ def register_builtin_models() -> None:
         register_model(
             "pvd_torchmd_et",
             taxonomy=BUILTIN_TAXONOMY["pvd_torchmd_et"],
-            default_parameters=dict(
-                hidden_channels=256,
-                num_layers=8,
-                num_rbf=64,
-                num_heads=8,
-                cutoff_lower=0.0,
-                cutoff_upper=5.0,
-                max_atomic_number=99,
-                max_num_neighbors=32,
-                trainable_rbf=False,
-                neighbor_embedding=True,
-                distance_influence="both",
-                vector_layer_norm="whitened",
-                readout="sum",
-                pretrained_variant="none",
-                pretrained_checkpoint=None,
-            ),
+            profiles=PVD_PROFILES,
+            default_parameters={
+                "hidden_channels": 256,
+                "num_layers": 8,
+                "num_rbf": 64,
+                "num_heads": 8,
+                "cutoff_lower": 0.0,
+                "cutoff_upper": 5.0,
+                "max_atomic_number": 99,
+                "max_num_neighbors": 32,
+                "trainable_rbf": False,
+                "neighbor_embedding": True,
+                "distance_influence": "both",
+                "vector_layer_norm": "whitened",
+                "readout": "sum",
+                "pretrained_variant": "none",
+                "pretrained_checkpoint": None,
+            },
             required_batch_fields=PVDTorchMDET.required_batch_fields,
             graph_transform_name="pvd_inputs",
             transform_output_fields=(
@@ -325,6 +385,7 @@ def register_builtin_models() -> None:
         register_model(
             "mgcn",
             taxonomy=BUILTIN_TAXONOMY["mgcn"],
+            profiles=(MGCN_ALCHEMY,),
             required_batch_fields=MGCN.required_batch_fields,
             graph_transform_name="mgcn_inputs",
             transform_output_fields=(
@@ -342,6 +403,7 @@ def register_builtin_models() -> None:
         register_model(
             "mxmnet",
             taxonomy=BUILTIN_TAXONOMY["mxmnet"],
+            profiles=MXMNET_PROFILES,
             default_parameters={
                 "hidden_dim": 128,
                 "num_layers": 6,
@@ -371,6 +433,7 @@ def register_builtin_models() -> None:
         register_model(
             "visnet",
             taxonomy=BUILTIN_TAXONOMY["visnet"],
+            profiles=VISNET_PROFILES,
             required_batch_fields=ViSNet.required_batch_fields,
             graph_transform_name="visnet_inputs",
             transform_output_fields=(
@@ -388,6 +451,7 @@ def register_builtin_models() -> None:
         register_model(
             "ewaldmp",
             taxonomy=BUILTIN_TAXONOMY["ewaldmp"],
+            profiles=EWALD_PROFILES,
             required_batch_fields=EwaldMP.required_batch_fields,
             graph_transform_name="painn_inputs",
             transform_output_fields=(
@@ -405,6 +469,7 @@ def register_builtin_models() -> None:
         register_model(
             "emnn",
             taxonomy=BUILTIN_TAXONOMY["emnn"],
+            profiles=(EMNN_PROFILE,),
             required_batch_fields=EMNN.required_batch_fields,
             graph_transform_name="directed_edges",
             prediction_reducer_name="identity",
@@ -414,6 +479,7 @@ def register_builtin_models() -> None:
         register_model(
             "molecular_graph_embedding",
             taxonomy=BUILTIN_TAXONOMY["molecular_graph_embedding"],
+            profiles=MGE_PROFILES,
             required_batch_fields=MolecularGraphEmbedding.required_batch_fields,
             graph_transform_name="coley_2017_features",
             prediction_reducer_name="identity",
@@ -423,6 +489,7 @@ def register_builtin_models() -> None:
         register_model(
             "hignn",
             taxonomy=BUILTIN_TAXONOMY["hignn"],
+            profiles=HIGNN_PROFILES,
             required_batch_fields=HiGNN.required_batch_fields,
             graph_transform_name="brics_fragments",
             prediction_reducer_name="identity",
@@ -432,6 +499,7 @@ def register_builtin_models() -> None:
         register_model(
             "mpnn",
             taxonomy=BUILTIN_TAXONOMY["mpnn"],
+            profiles=(MPNN_BOND_PROFILE,),
             required_batch_fields=MPNN.required_batch_fields,
             graph_transform_name="mpnn_edge_types",
             prediction_reducer_name="identity",
@@ -441,6 +509,7 @@ def register_builtin_models() -> None:
         register_model(
             "mpnn_3d_distance_bins",
             taxonomy=BUILTIN_TAXONOMY["mpnn_3d_distance_bins"],
+            profiles=(MPNN_DISTANCE_PROFILE,),
             required_batch_fields=MPNNDistanceBins3D.required_batch_fields,
             graph_transform_name="mpnn_3d_distance_bins",
             transform_output_fields=(
@@ -457,6 +526,7 @@ def register_builtin_models() -> None:
         register_model(
             "trimnet_2020",
             taxonomy=BUILTIN_TAXONOMY["trimnet_2020"],
+            profiles=TRIMNET_PROFILES,
             required_batch_fields=TrimNet2020.required_batch_fields,
             prediction_reducer_name="identity",
             benchmark_order=60,
@@ -465,6 +535,7 @@ def register_builtin_models() -> None:
         register_model(
             "weave",
             taxonomy=BUILTIN_TAXONOMY["weave"],
+            profiles=WEAVE_PROFILES,
             required_batch_fields=Weave.required_batch_fields,
             graph_transform_name="weave_inputs",
             transform_output_fields=("weave_pair_index", "weave_pair_attr"),
@@ -475,6 +546,7 @@ def register_builtin_models() -> None:
         register_model(
             "gpspp",
             taxonomy=BUILTIN_TAXONOMY["gpspp"],
+            profiles=GPSPP_PROFILES,
             required_batch_fields=GPSPlusPlus.required_batch_fields,
             graph_transform_name="gpspp_inputs",
             transform_output_fields=("gpspp_pair_index", "gpspp_spd"),
@@ -486,7 +558,8 @@ def register_builtin_models() -> None:
         register_model(
             "transformer_m",
             taxonomy=BUILTIN_TAXONOMY["transformer_m"],
-            default_parameters=dict(channel_policy="2d"),
+            profiles=TRANSFORMER_M_PROFILES,
+            default_parameters={"channel_policy": "2d"},
             required_batch_fields=TransformerM.required_batch_fields,
             optional_batch_fields=("pos",),
             geometry_requirement="optional",
@@ -510,6 +583,7 @@ def register_builtin_models() -> None:
         register_model(
             "graphormer",
             taxonomy=BUILTIN_TAXONOMY["graphormer"],
+            profiles=(GRAPHORMER_PROFILE,),
             required_batch_fields=Graphormer.required_batch_fields,
             graph_transform_name="graphormer_inputs",
             transform_output_fields=(
@@ -530,6 +604,7 @@ def register_builtin_models() -> None:
         register_model(
             "grover",
             taxonomy=BUILTIN_TAXONOMY["grover"],
+            profiles=grover_profiles(),
             required_batch_fields=GROVER.required_batch_fields,
             graph_transform_name="grover_inputs",
             transform_output_fields=(
@@ -545,6 +620,7 @@ def register_builtin_models() -> None:
         register_model(
             "himnet",
             taxonomy=BUILTIN_TAXONOMY["himnet"],
+            profiles=HIMNET_PROFILES,
             required_batch_fields=HimNet.required_batch_fields,
             graph_transform_name="himnet_inputs",
             prediction_reducer_name="identity",
@@ -554,6 +630,7 @@ def register_builtin_models() -> None:
         register_model(
             "fragnet",
             taxonomy=BUILTIN_TAXONOMY["fragnet"],
+            profiles=FRAGNET_PROFILES,
             required_batch_fields=FragNet.required_batch_fields,
             graph_transform_name="fragnet_inputs",
             transform_output_fields=(
@@ -577,6 +654,7 @@ def register_builtin_models() -> None:
         register_model(
             "potentialnet",
             taxonomy=BUILTIN_TAXONOMY["potentialnet"],
+            profiles=(POTENTIALNET_DGL,),
             required_batch_fields=PotentialNet.required_batch_fields,
             optional_batch_fields=(
                 "potentialnet_stage2_edge_index",
@@ -602,6 +680,7 @@ def register_builtin_models() -> None:
         register_model(
             "resgat",
             taxonomy=BUILTIN_TAXONOMY["resgat"],
+            profiles=(RESGAT_PROFILE,),
             required_batch_fields=ResGAT.required_batch_fields,
             prediction_reducer_name="identity",
             benchmark_order=75,
@@ -610,6 +689,7 @@ def register_builtin_models() -> None:
         register_model(
             "mvgnn_cross",
             taxonomy=BUILTIN_TAXONOMY["mvgnn_cross"],
+            profiles=MVGNN_PROFILES,
             required_batch_fields=MVGNNcross.required_batch_fields,
             prediction_reducer_name="identity",
             benchmark_order=76,
@@ -618,6 +698,7 @@ def register_builtin_models() -> None:
         register_model(
             "mat",
             taxonomy=BUILTIN_TAXONOMY["mat"],
+            profiles=MAT_PROFILES,
             required_batch_fields=MAT.required_batch_fields,
             graph_transform_name="mat_inputs",
             geometry_requirement="required",
@@ -629,6 +710,7 @@ def register_builtin_models() -> None:
         register_model(
             "egnn",
             taxonomy=BUILTIN_TAXONOMY["egnn"],
+            profiles=EGNN_PROFILES,
             required_batch_fields=EGNN.required_batch_fields,
             graph_transform_name="egnn_inputs",
             transform_output_fields=("pos",),
@@ -641,6 +723,7 @@ def register_builtin_models() -> None:
         register_model(
             "spherenet",
             taxonomy=BUILTIN_TAXONOMY["spherenet"],
+            profiles=SPHERENET_PROFILES,
             required_batch_fields=SphereNet2022.required_batch_fields,
             graph_transform_name="spherenet_inputs",
             transform_output_fields=(
@@ -658,9 +741,14 @@ def register_builtin_models() -> None:
         register_model(
             "molclr_gin",
             taxonomy=BUILTIN_TAXONOMY["molclr_gin"],
-            default_parameters=dict(
-                emb_dim=300, feat_dim=256, num_layer=5, drop_ratio=0.0, pool="mean"
-            ),
+            profiles=molclr_profiles("gin"),
+            default_parameters={
+                "emb_dim": 300,
+                "feat_dim": 256,
+                "num_layer": 5,
+                "drop_ratio": 0.0,
+                "pool": "mean",
+            },
             required_batch_fields=MolCLRGIN.required_batch_fields,
             optional_batch_fields=(),
             graph_transform_name=None,
@@ -673,9 +761,14 @@ def register_builtin_models() -> None:
         register_model(
             "molclr_gcn",
             taxonomy=BUILTIN_TAXONOMY["molclr_gcn"],
-            default_parameters=dict(
-                emb_dim=300, feat_dim=256, num_layer=5, drop_ratio=0.0, pool="mean"
-            ),
+            profiles=molclr_profiles("gcn"),
+            default_parameters={
+                "emb_dim": 300,
+                "feat_dim": 256,
+                "num_layer": 5,
+                "drop_ratio": 0.0,
+                "pool": "mean",
+            },
             required_batch_fields=MolCLRGCN.required_batch_fields,
             optional_batch_fields=(),
             graph_transform_name=None,
@@ -688,13 +781,21 @@ def register_builtin_models() -> None:
         register_model(
             "unimol",
             taxonomy=BUILTIN_TAXONOMY["unimol"],
+            profiles=UNIMOL_PROFILES,
             geometry_requirement="required",
             geometry_role="pure_3d",
-            default_parameters=dict(
-                embed_dim=64, ffn_embed_dim=128, num_layers=2, num_heads=2,
-                num_gaussian_kernels=8, dropout=0.1, attention_dropout=0.1,
-                activation_dropout=0.0, pooler_dropout=0.0, max_seq_len=512,
-            ),
+            default_parameters={
+                "embed_dim": 64,
+                "ffn_embed_dim": 128,
+                "num_layers": 2,
+                "num_heads": 2,
+                "num_gaussian_kernels": 8,
+                "dropout": 0.1,
+                "attention_dropout": 0.1,
+                "activation_dropout": 0.0,
+                "pooler_dropout": 0.0,
+                "max_seq_len": 512,
+            },
             required_batch_fields=UniMol.required_batch_fields,
             optional_batch_fields=(),
             graph_transform_name="unimol_inputs",
@@ -707,14 +808,15 @@ def register_builtin_models() -> None:
         register_model(
             "molebert",
             taxonomy=BUILTIN_TAXONOMY["molebert"],
-            default_parameters=dict(
-                hidden_dim=300,
-                num_layers=5,
-                jk="last",
-                dropout=0.0,
-                pooling="mean",
-                pretrained_checkpoint=None,
-            ),
+            profiles=(MOLEBERT_PROFILE,),
+            default_parameters={
+                "hidden_dim": 300,
+                "num_layers": 5,
+                "jk": "last",
+                "dropout": 0.0,
+                "pooling": "mean",
+                "pretrained_checkpoint": None,
+            },
             required_batch_fields=MoleBERT.required_batch_fields,
             graph_transform_name="molebert_inputs",
             transform_output_fields=("molebert_atom_attr", "molebert_bond_attr"),
@@ -726,15 +828,16 @@ def register_builtin_models() -> None:
         register_model(
             "graphmvp",
             taxonomy=BUILTIN_TAXONOMY["graphmvp"],
-            default_parameters=dict(
-                feature_profile="simple",
-                hidden_dim=300,
-                num_layers=5,
-                jk="last",
-                dropout=0.0,
-                pooling="mean",
-                pretrained_checkpoint=None,
-            ),
+            profiles=GRAPHMVP_PROFILES,
+            default_parameters={
+                "feature_profile": "simple",
+                "hidden_dim": 300,
+                "num_layers": 5,
+                "jk": "last",
+                "dropout": 0.0,
+                "pooling": "mean",
+                "pretrained_checkpoint": None,
+            },
             required_batch_fields=GraphMVP.required_batch_fields,
             graph_transform_name="graphmvp_inputs",
             transform_output_fields=(
@@ -751,17 +854,18 @@ def register_builtin_models() -> None:
         register_model(
             "chemrl_gem",
             taxonomy=BUILTIN_TAXONOMY["chemrl_gem"],
-            default_parameters=dict(
-                hidden_dim=32,
-                num_layers=8,
-                dropout=0.5,
-                pooling="mean",
-                head_layers=2,
-                head_hidden_dim=128,
-                head_dropout=0.2,
-                pretrained_variant="none",
-                pretrained_checkpoint=None,
-            ),
+            profiles=GEM_PROFILES,
+            default_parameters={
+                "hidden_dim": 32,
+                "num_layers": 8,
+                "dropout": 0.5,
+                "pooling": "mean",
+                "head_layers": 2,
+                "head_hidden_dim": 128,
+                "head_dropout": 0.2,
+                "pretrained_variant": "none",
+                "pretrained_checkpoint": None,
+            },
             required_batch_fields=ChemRLGEM.required_batch_fields,
             graph_transform_name="chemrl_gem_inputs",
             transform_output_fields=(
@@ -782,21 +886,22 @@ def register_builtin_models() -> None:
         register_model(
             "kpgt",
             taxonomy=BUILTIN_TAXONOMY["kpgt"],
-            default_parameters=dict(
-                d_g_feats=768,
-                n_mol_layers=12,
-                path_length=5,
-                n_heads=12,
-                d_hpath_ratio=12,
-                n_ffn_dense_layers=2,
-                input_drop=0.0,
-                attn_drop=0.1,
-                feat_drop=0.1,
-                predictor_hidden_dim=256,
-                predictor_num_layers=2,
-                predictor_dropout=0.0,
-                pretrained_checkpoint=None,
-            ),
+            profiles=KPGT_PROFILES,
+            default_parameters={
+                "d_g_feats": 768,
+                "n_mol_layers": 12,
+                "path_length": 5,
+                "n_heads": 12,
+                "d_hpath_ratio": 12,
+                "n_ffn_dense_layers": 2,
+                "input_drop": 0.0,
+                "attn_drop": 0.1,
+                "feat_drop": 0.1,
+                "predictor_hidden_dim": 256,
+                "predictor_num_layers": 2,
+                "predictor_dropout": 0.0,
+                "pretrained_checkpoint": None,
+            },
             required_batch_fields=KPGT.required_batch_fields,
             graph_transform_name="kpgt_inputs",
             transform_output_fields=(
@@ -824,24 +929,25 @@ def register_builtin_models() -> None:
         register_model(
             "3d_infomax",
             taxonomy=BUILTIN_TAXONOMY["3d_infomax"],
-            default_parameters=dict(
-                hidden_dim=70,
-                propagation_depth=4,
-                aggregators=("mean", "max", "min", "std"),
-                scalers=("identity", "amplification", "attenuation"),
-                readout_aggregators=("min", "max", "mean"),
-                residual=True,
-                mid_batch_norm=True,
-                last_batch_norm=True,
-                batch_norm_momentum=0.1,
-                dropout=0.0,
-                posttrans_layers=1,
-                pretrans_layers=1,
-                readout_batchnorm=True,
-                readout_hidden_dim=None,
-                readout_layers=2,
-                pretrained_checkpoint=None,
-            ),
+            profiles=INFOMAX_PROFILES,
+            default_parameters={
+                "hidden_dim": 70,
+                "propagation_depth": 4,
+                "aggregators": ("mean", "max", "min", "std"),
+                "scalers": ("identity", "amplification", "attenuation"),
+                "readout_aggregators": ("min", "max", "mean"),
+                "residual": True,
+                "mid_batch_norm": True,
+                "last_batch_norm": True,
+                "batch_norm_momentum": 0.1,
+                "dropout": 0.0,
+                "posttrans_layers": 1,
+                "pretrans_layers": 1,
+                "readout_batchnorm": True,
+                "readout_hidden_dim": None,
+                "readout_layers": 2,
+                "pretrained_checkpoint": None,
+            },
             required_batch_fields=ThreeDInfomax.required_batch_fields,
             graph_transform_name="three_d_infomax_inputs",
             transform_output_fields=(
@@ -858,15 +964,16 @@ def register_builtin_models() -> None:
         register_model(
             "pretrain_gnns",
             taxonomy=BUILTIN_TAXONOMY["pretrain_gnns"],
-            default_parameters=dict(
-                num_layer=5,
-                emb_dim=300,
-                JK="last",
-                drop_ratio=0.0,
-                graph_pooling="mean",
-                pretrained_variant="none",
-                pretrained_checkpoint=None,
-            ),
+            profiles=(PRETRAIN_GNNS_PROFILE,),
+            default_parameters={
+                "num_layer": 5,
+                "emb_dim": 300,
+                "JK": "last",
+                "drop_ratio": 0.0,
+                "graph_pooling": "mean",
+                "pretrained_variant": "none",
+                "pretrained_checkpoint": None,
+            },
             required_batch_fields=PretrainGNNs.required_batch_fields,
             graph_transform_name="pretrain_gnns_inputs",
             transform_output_fields=(
@@ -885,6 +992,7 @@ def register_builtin_models() -> None:
         register_model(
             "himol",
             taxonomy=BUILTIN_TAXONOMY["himol"],
+            profiles=HIMOL_PROFILES,
             default_parameters={
                 "num_layer": 5,
                 "emb_dim": 512,
@@ -902,4 +1010,6 @@ def register_builtin_models() -> None:
             benchmark_enabled=True,
             benchmark_order=91,
         )(HiMol)
+
+
 __all__ = ["register_builtin_models"]

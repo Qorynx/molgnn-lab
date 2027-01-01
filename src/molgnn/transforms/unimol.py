@@ -1,30 +1,7 @@
-"""3-D conformer + [CLS]-atom derivation for the Uni-Mol architecture.
+"""Canonical adaptation with a synthetic leading atom and distant sentinel.
 
-Uni-Mol (Zhou et al., ICLR 2023) is a dense 3-D Transformer: its backbone
-consumes per-atom features ``x``, 3-D coordinates ``pos``, and the graph
-assignment ``batch`` only — it never reads ``edge_index`` / ``edge_attr``.
-The canonical featurizer emits 2-D atom and bond features only, so this
-transform closes the model-specific gap by
-
-  1. consuming the shared coordinate tensor (via ``with_shared_geometry``)
-     so the model can later build a pairwise distance matrix;
-  2. prepending a ``[CLS]`` atom at index 0 with a zero feature vector and
-     a far-away sentinel coordinate (``pos.mean + 1e6``), mirroring the
-     upstream Uni-Mol convention of a leading ``<s>`` / ``[CLS]`` token
-     whose representation is read out for the graph-level prediction.
-
-The ``[CLS]`` atom participates in the dense attention through two dummy
-self-loop edges (kept so the sparse graph stays a valid molecular graph);
-the model itself ignores the edge structure entirely.
-
-.. warning::
-
-   The upstream trains and evaluates on pre-computed PubChem 3-D
-   conformers.  Here the shared geometry policy synthesises one
-   deterministic ETKDGv3 conformer per SMILES (with MMFF/UFF fallback),
-   so BACE / BBBP-class downstream numbers are a lower bound on Uni-Mol's
-   true capability.  Numerical verification against the paper's equations
-   is the right correctness check.
+Use unimol_2023.tokens for dictionary-based [CLS]/[SEP] inputs, centered
+conformer coordinates and the pair types used by released Uni-Mol weights.
 """
 
 from __future__ import annotations
@@ -98,7 +75,11 @@ def add_unimol_inputs(data: MolecularData) -> MolecularData:
     # bond, matching the canonical two-directed-edges-per-bond layout.
     edge_index = getattr(data, "edge_index", None)
     edge_attr = getattr(data, "edge_attr", None)
-    if not isinstance(edge_index, Tensor) or edge_index.ndim != 2 or edge_index.shape[0] != 2:
+    if (
+        not isinstance(edge_index, Tensor)
+        or edge_index.ndim != 2
+        or edge_index.shape[0] != 2
+    ):
         raise TransformError(f"sample {sample} has invalid edge_index")
     if not isinstance(edge_attr, Tensor) or edge_attr.shape[0] != edge_index.shape[1]:
         raise TransformError(f"sample {sample} has invalid edge_attr")

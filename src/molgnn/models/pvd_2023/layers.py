@@ -127,21 +127,15 @@ class EquivariantMultiHeadAttention(nn.Module):
         normalized = self.layernorm(x)
         q = self.q_proj(normalized).reshape(-1, self.num_heads, self.head_dim)
         k = self.k_proj(normalized).reshape(-1, self.num_heads, self.head_dim)
-        value = self.v_proj(normalized).reshape(
-            -1, self.num_heads, 3 * self.head_dim
-        )
+        value = self.v_proj(normalized).reshape(-1, self.num_heads, 3 * self.head_dim)
 
         projected = self.vec_proj(vec)
-        vec1, vec2, vec3 = torch.split(
-            projected, self.hidden_channels, dim=-1
-        )
+        vec1, vec2, vec3 = torch.split(projected, self.hidden_channels, dim=-1)
         vec_dot = (vec1 * vec2).sum(dim=1)
         vec_heads = vec.reshape(-1, 3, self.num_heads, self.head_dim)
 
         distance_keys = (
-            self.act(self.dk_proj(edge_attr)).reshape(
-                -1, self.num_heads, self.head_dim
-            )
+            self.act(self.dk_proj(edge_attr)).reshape(-1, self.num_heads, self.head_dim)
             if self.dk_proj is not None
             else None
         )
@@ -166,11 +160,9 @@ class EquivariantMultiHeadAttention(nn.Module):
             edge_value, self.head_dim, dim=-1
         )
         scalar_message = scalar_value * attention.unsqueeze(-1)
-        vector_message = (
-            vec_heads[source] * vector_value1.unsqueeze(1)
-            + directions.unsqueeze(-1).unsqueeze(-1)
-            * vector_value2.unsqueeze(1)
-        )
+        vector_message = vec_heads[source] * vector_value1.unsqueeze(
+            1
+        ) + directions.unsqueeze(-1).unsqueeze(-1) * vector_value2.unsqueeze(1)
         aggregated_scalar = scatter(
             scalar_message,
             target,
@@ -223,9 +215,7 @@ class EquivariantLayerNorm(nn.Module):
         # Preserve the source's rank-aware SVD path. This is deliberately more
         # specific than a generic LayerNorm because it is part of the released
         # checkpoint profile.
-        _, singular_values, vectors_h = torch.linalg.svd(
-            matrix, full_matrices=False
-        )
+        _, singular_values, vectors_h = torch.linalg.svd(matrix, full_matrices=False)
         vectors = vectors_h.transpose(-2, -1)
         good = (
             singular_values
@@ -247,17 +237,14 @@ class EquivariantLayerNorm(nn.Module):
                 torch.zeros((), device=matrix.device, dtype=matrix.dtype),
             )
         return (
-            vectors
-            * (singular_values + self.eps).rsqrt().unsqueeze(-2)
+            vectors * (singular_values + self.eps).rsqrt().unsqueeze(-2)
         ) @ vectors.transpose(-2, -1)
 
     def forward(self, value: Tensor) -> Tensor:
         original_dtype = value.dtype
         centered = value.to(torch.float64)
         centered = centered - centered.mean(dim=-1, keepdim=True)
-        covariance = (
-            centered @ centered.transpose(-1, -2)
-        ) / self.normalized_shape[0]
+        covariance = (centered @ centered.transpose(-1, -2)) / self.normalized_shape[0]
         regularizer = torch.diag(
             torch.tensor(
                 (1.0, 2.0, 3.0),
@@ -266,7 +253,9 @@ class EquivariantLayerNorm(nn.Module):
             )
         ).unsqueeze(0)
         if self.source_compatible:
-            inverse_sqrt = self._symmetric_inverse_sqrt(covariance + self.eps * regularizer)
+            inverse_sqrt = self._symmetric_inverse_sqrt(
+                covariance + self.eps * regularizer
+            )
         else:
             # Isotropic regularization commutes with rotations. Newton-Schulz
             # avoids undefined eigenvector/SVD gradients at repeated eigenvalues
@@ -298,7 +287,9 @@ class GatedEquivariantBlock(nn.Module):
         scalar_activation: bool = False,
     ) -> None:
         super().__init__()
-        intermediate = hidden_channels if intermediate_channels is None else intermediate_channels
+        intermediate = (
+            hidden_channels if intermediate_channels is None else intermediate_channels
+        )
         self.out_channels = int(out_channels)
         self.vec1_proj = nn.Linear(hidden_channels, hidden_channels, bias=False)
         self.vec2_proj = nn.Linear(hidden_channels, out_channels, bias=False)
@@ -339,9 +330,7 @@ class EquivariantScalarHead(nn.Module):
         half = max(1, hidden_channels // 2)
         self.output_network = nn.ModuleList(
             (
-                GatedEquivariantBlock(
-                    hidden_channels, half, scalar_activation=True
-                ),
+                GatedEquivariantBlock(hidden_channels, half, scalar_activation=True),
                 GatedEquivariantBlock(half, out_channels),
             )
         )
@@ -358,9 +347,7 @@ class EquivariantVectorHead(nn.Module):
         half = max(1, hidden_channels // 2)
         self.output_network = nn.ModuleList(
             (
-                GatedEquivariantBlock(
-                    hidden_channels, half, scalar_activation=True
-                ),
+                GatedEquivariantBlock(hidden_channels, half, scalar_activation=True),
                 GatedEquivariantBlock(half, 1),
             )
         )

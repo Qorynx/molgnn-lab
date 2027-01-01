@@ -13,13 +13,13 @@ from .layers import (
 from .model import GPSPP, GPSPlusPlus
 
 __all__ = [
+    "GPSPP",
     "BiasedSelfAttention",
     "FeedForward",
+    "GPSPlusPlus",
     "GPSPlusPlusBlock",
     "GPSPlusPlusBlockOutput",
     "GraphDropout",
-    "GPSPP",
-    "GPSPlusPlus",
     "LayerNormMLP",
     "LocalMPNN",
     "LocalMPNNOutput",

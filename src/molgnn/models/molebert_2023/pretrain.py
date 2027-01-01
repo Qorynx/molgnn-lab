@@ -22,7 +22,7 @@ def train_pretraining_epoch(
     """Run one joint MAM/TMCL epoch and return mean loss."""
 
     pretrainer.train()
-    tokenizer.eval()
+    tokenizer.train(pretrainer.tokenizer_train_mode)
     total = 0.0
     count = 0
     for batch in batches:

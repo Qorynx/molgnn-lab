@@ -9,7 +9,7 @@ from .layers import (
     jk_output_dim,
 )
 from .model import PretrainGNNs
-from .pretraining import PretrainingLifecycle
+from .pretraining import PretrainingLifecycle, SourcePretrainingLifecycle
 
 __all__ = [
     "MASK_ATOM_TOKEN",
@@ -19,5 +19,6 @@ __all__ = [
     "MolecularGNN",
     "PretrainGNNs",
     "PretrainingLifecycle",
+    "SourcePretrainingLifecycle",
     "jk_output_dim",
 ]

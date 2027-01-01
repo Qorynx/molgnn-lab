@@ -106,12 +106,14 @@ data:
   path: ../data/qm9
   target_columns: [mu, alpha]
   split: random
+  split_seed: 17
   split_ratios: [0.8, 0.1, 0.1]
 ```
 
-Here, `path` is a PyG QM9 folder, not a CSV. The adapter uses the original
-atom order and 3D coordinates. PyG may download and process QM9 when files
-are missing. Allow for download time, storage, and preprocessing.
+Use a PyG QM9 folder with its raw SDF. The adapter validates atom order,
+hydrogens and coordinates against the source record. Native transforms use
+the SDF molecule for atom-aligned features. PyG may download and process QM9
+when files are missing. Allow for download time, storage and preprocessing.
 
 This source only supports regression. It does not supply predefined split
 labels. Check target names and units in `src/molgnn/datasets/qm9.py` before
@@ -123,6 +125,7 @@ comparing results with another source.
 data:
   source: pdbbind_complex
   path: ../data/complex_manifest.csv
+  id_column: complex_id
   target_columns: [paffinity]
   ligand_path_column: ligand_file
   protein_path_column: protein_file
@@ -135,9 +138,11 @@ The manifest is a CSV that points to local ligand and protein files. Relative
 structure paths are based on the manifest folder. The files must already
 exist; this source does not download PDBBind for you.
 
-Do not assume every molecular model can use a protein-ligand graph correctly.
-Check the model's input rules and graph setup. PotentialNet is one model with
-support for this kind of input.
+Use PotentialNet's `reference_dgl_pdbbind_core_pocket_v1` profile for the
+DGL-LifeSci representation or EQGAT's `eqgat_lba_v1` for its complex graph.
+Set `id_column` to the column containing complex identifiers. The release
+identity records the ligand, pocket fingerprint and complex identifier.
+Use a predefined split with disjoint complex identities for locked evaluation.
 
 QM9 and protein-ligand sources do not accept the SMILES-only featurizer hook.
 

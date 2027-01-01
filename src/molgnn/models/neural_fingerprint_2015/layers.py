@@ -38,6 +38,7 @@ class DegreeSpecificGraphConv(nn.Module):
         bond_dim: int = 6,
         activation: Literal["relu", "tanh"] = "relu",
         normalization: Literal["legacy", "none"] = "legacy",
+        allow_overflow: bool = True,
     ) -> None:
         super().__init__()
         self.in_atom_dim = in_atom_dim
@@ -47,9 +48,16 @@ class DegreeSpecificGraphConv(nn.Module):
 
         self.self_linear = nn.Linear(in_atom_dim, hidden_dim, bias=False)
         self.degree_linears = nn.ModuleList(
-            [nn.Linear(in_atom_dim + bond_dim, hidden_dim, bias=False) for _ in range(6)]
+            [
+                nn.Linear(in_atom_dim + bond_dim, hidden_dim, bias=False)
+                for _ in range(6)
+            ]
         )
-        self.overflow_linear = nn.Linear(in_atom_dim + bond_dim, hidden_dim, bias=False)
+        self.overflow_linear = (
+            nn.Linear(in_atom_dim + bond_dim, hidden_dim, bias=False)
+            if allow_overflow
+            else None
+        )
         self.bias = nn.Parameter(torch.zeros(hidden_dim))
 
         self.norm = LegacyFeatureNormalization() if normalization == "legacy" else None
@@ -92,7 +100,9 @@ class DegreeSpecificGraphConv(nn.Module):
             )
             in_degrees = torch.zeros(num_nodes, dtype=torch.long, device=x.device)
 
-        deg_out = torch.zeros((num_nodes, self.hidden_dim), dtype=x.dtype, device=x.device)
+        deg_out = torch.zeros(
+            (num_nodes, self.hidden_dim), dtype=x.dtype, device=x.device
+        )
         for degree in range(6):
             mask = in_degrees == degree
             if mask.any():
@@ -100,6 +110,10 @@ class DegreeSpecificGraphConv(nn.Module):
 
         overflow_mask = in_degrees >= 6
         if overflow_mask.any():
+            if self.overflow_linear is None:
+                raise ValueError(
+                    "Neural Fingerprint source filters only support degree 0 through 5"
+                )
             deg_out[overflow_mask] = self.overflow_linear(neighbor_agg[overflow_mask])
 
         total = self_out + deg_out + self.bias

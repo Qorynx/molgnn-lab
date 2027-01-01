@@ -11,6 +11,7 @@ from torch import Tensor
 
 from ..data import MolecularData
 from .base import TransformError
+from .native_features import source_molecule
 
 NEURAL_FP_ATOM_DIM = 62
 NEURAL_FP_BOND_DIM = 6
@@ -74,9 +75,11 @@ def add_neural_fingerprint_inputs(data: MolecularData) -> MolecularData:
     """
     smiles = getattr(data, "smiles", None)
     if not isinstance(smiles, str) or not smiles:
-        raise TransformError(f"sample {_sample_id(data)} is missing source SMILES metadata")
+        raise TransformError(
+            f"sample {_sample_id(data)} is missing source SMILES metadata"
+        )
 
-    mol = Chem.MolFromSmiles(smiles)
+    mol = source_molecule(data, smiles)
     if mol is None:
         raise TransformError(f"sample {_sample_id(data)} has invalid source SMILES")
 
@@ -84,12 +87,20 @@ def add_neural_fingerprint_inputs(data: MolecularData) -> MolecularData:
     edge_index = getattr(data, "edge_index", None)
     if not isinstance(canonical_x, Tensor) or canonical_x.ndim != 2:
         raise TransformError(f"sample {_sample_id(data)} has invalid x")
-    if not isinstance(edge_index, Tensor) or edge_index.ndim != 2 or edge_index.shape[0] != 2:
+    if (
+        not isinstance(edge_index, Tensor)
+        or edge_index.ndim != 2
+        or edge_index.shape[0] != 2
+    ):
         raise TransformError(f"sample {_sample_id(data)} has invalid edge_index")
     if edge_index.dtype != torch.long:
-        raise TransformError(f"sample {_sample_id(data)} edge_index must have dtype torch.long")
+        raise TransformError(
+            f"sample {_sample_id(data)} edge_index must have dtype torch.long"
+        )
     if mol.GetNumAtoms() != canonical_x.shape[0]:
-        raise TransformError(f"sample {_sample_id(data)} source SMILES atom count does not match x")
+        raise TransformError(
+            f"sample {_sample_id(data)} source SMILES atom count does not match x"
+        )
 
     expected_edges = [
         direction
@@ -118,7 +129,9 @@ def add_neural_fingerprint_inputs(data: MolecularData) -> MolecularData:
     edge_tensor = (
         torch.tensor(edge_rows, dtype=torch.float32, device=edge_index.device)
         if edge_rows
-        else torch.empty((0, NEURAL_FP_BOND_DIM), dtype=torch.float32, device=edge_index.device)
+        else torch.empty(
+            (0, NEURAL_FP_BOND_DIM), dtype=torch.float32, device=edge_index.device
+        )
     )
 
     if atom_tensor.shape != (mol.GetNumAtoms(), NEURAL_FP_ATOM_DIM):
@@ -161,12 +174,16 @@ def _bond_features(bond: Chem.Bond) -> list[float]:
     ]
 
 
-def _one_of_k_encoding(value: int | str, allowable_set: Sequence[int | str]) -> list[float]:
+def _one_of_k_encoding(
+    value: int | str, allowable_set: Sequence[int | str]
+) -> list[float]:
     """Exact one-hot encoding; if not found, returns all-zero."""
     return [float(value == item) for item in allowable_set]
 
 
-def _one_of_k_encoding_unk(value: int | str, allowable_set: Sequence[int | str]) -> list[float]:
+def _one_of_k_encoding_unk(
+    value: int | str, allowable_set: Sequence[int | str]
+) -> list[float]:
     """Maps inputs not in the allowable set to the last element."""
     target = value if value in allowable_set else allowable_set[-1]
     return [float(target == item) for item in allowable_set]

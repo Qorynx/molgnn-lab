@@ -21,7 +21,7 @@ _EQUIFORMER_MAX_NEIGHBORS = 1000
 _EQUIFORMER_MAX_ATOMIC_NUMBER = 118
 
 
-def add_equiformer_inputs(data: MolecularData) -> MolecularData:
+def add_equiformer_inputs(data: MolecularData, *, qm9: bool = False) -> MolecularData:
     """Attach Equiformer's directed, reciprocal radius graph to one sample.
 
     Shared ``atomic_number`` plus ``pos`` values are preserved. Geometry
@@ -51,7 +51,20 @@ def add_equiformer_inputs(data: MolecularData) -> MolecularData:
     transformed = data.clone()
     transformed.atomic_number = atomic_number
     transformed.pos = pos
+    if qm9:
+        valid = atomic_number.new_tensor([1, 6, 7, 8, 9])
+        if not torch.isin(atomic_number, valid).all():
+            raise TransformError(
+                f"sample {sample} Equiformer QM9 requires H, C, N, O or F"
+            )
+        if atomic_number.numel() > _EQUIFORMER_MAX_NEIGHBORS + 1:
+            raise TransformError(f"sample {sample} exceeds the QM9 neighbor domain")
     transformed.equiformer_edge_index = _radius_edge_index(pos, sample=sample)
+    if qm9:
+        edges = transformed.equiformer_edge_index
+        transformed.equiformer_edge_index = edges[
+            :, (edges[1] * pos.size(0) + edges[0]).argsort()
+        ]
     transformed.equiformer_geometry_is_proxy = torch.tensor(
         [geometry_is_proxy(data)], dtype=torch.bool, device=pos.device
     )

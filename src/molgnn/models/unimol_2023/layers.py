@@ -28,55 +28,42 @@ _ACTIVATION = nn.GELU
 
 
 class GaussianLayer(nn.Module):
-    """K Gaussian RBF kernels over pairwise distances.
+    """Distance kernels with either a constant type or ordered dictionary pair IDs."""
 
-    Faithful port of the upstream ``GaussianLayer`` (``unimol.py``): learned
-    per-kernel ``means`` / ``stds`` (initialised ``uniform(0, 3)``) and a
-    per-edge-type affine ``mul`` / ``bias``.  Because the lab has no atom-type
-    vocabulary, the edge-type axis collapses to a single value (1 edge type),
-    so ``mul`` / ``bias`` are ``[1, 1]`` embeddings indexed at row 0.
-
-    .. note::
-
-       The collapse from ``n_edge_type=30*30=900`` (upstream) to
-       ``n_edge_type=1`` (lab) costs the pair repr one bit of information:
-       two bonds at the same distance with different chemistries (e.g. a
-       C–C single bond at 1.54 Å vs. a C–O bond at 1.43 Å) now produce
-       *identical* pair features.  This is the canonical-featurizer
-       substitution price and matches every other lab port that needs
-       3-D pair geometry without an atom-type vocabulary.
-    """
-
-    def __init__(self, K: int = 128) -> None:
+    def __init__(self, K: int = 128, *, edge_types: int = 1) -> None:
         super().__init__()
         self.K = K
         # One row of K kernels; the single edge-type row for the affine map.
         self.means = nn.Embedding(1, K)
         self.stds = nn.Embedding(1, K)
-        self.mul = nn.Embedding(1, 1)
-        self.bias = nn.Embedding(1, 1)
+        self.mul = nn.Embedding(edge_types, 1)
+        self.bias = nn.Embedding(edge_types, 1)
         nn.init.uniform_(self.means.weight, 0, 3)
         nn.init.uniform_(self.stds.weight, 0, 3)
         nn.init.constant_(self.bias.weight, 0)
         nn.init.constant_(self.mul.weight, 1)
 
-    def forward(self, x: Tensor) -> Tensor:
-        """Map a distance matrix ``[bsz, N, N]`` to ``[bsz, N, N, K]``.
-
-        ``x`` carries the pairwise distances with an explicit trailing
-        single-edge-type axis (``[bsz, N, N, 1]``); the affine ``mul`` /
-        ``bias`` scale and shift the raw distance before the Gaussian kernel.
-        """
-
-        mul = self.mul.weight[0].type_as(x)
-        bias = self.bias.weight[0].type_as(x)
-        x = mul * x + bias  # [bsz, N, N, 1]
-        mean = self.means.weight.view(-1)  # [K]
-        std = self.stds.weight.view(-1).abs() + 1e-5  # [K]
-        x = x - mean[None, None, None, :]
-        x = x / std[None, None, None, :]
-        # Normalised Gaussian PDF (upstream ``gaussian`` helper).
-        return torch.exp(-0.5 * x * x) / (math.sqrt(2.0 * math.pi) * std[None, None, None, :])
+    def forward(self, x: Tensor, pair_types: Tensor | None = None) -> Tensor:
+        """Expand [B, N, N, 1] distances along the Gaussian kernel dimension."""
+        if pair_types is None:
+            if self.mul.num_embeddings != 1:
+                raise ValueError("Uni-Mol dictionary kernels require ordered pair IDs")
+            mul = self.mul.weight[0].type_as(x)
+            bias = self.bias.weight[0].type_as(x)
+        else:
+            mul = self.mul(pair_types).type_as(x)
+            bias = self.bias(pair_types).type_as(x)
+        x = mul * x + bias
+        mean = self.means.weight.view(-1)
+        std = self.stds.weight.view(-1).abs() + 1e-5
+        if pair_types is not None:
+            scaled = (x.float() - mean.float()) / std.float()
+            density = torch.exp(-0.5 * scaled.square()) / (
+                math.sqrt(2.0 * 3.14159) * std.float()
+            )
+            return density.to(self.means.weight)
+        scaled = (x - mean) / std
+        return torch.exp(-0.5 * scaled * scaled) / (math.sqrt(2.0 * math.pi) * std)
 
 
 class NonLinearHead(nn.Module):
@@ -160,7 +147,10 @@ class TransformerEncoderLayer(nn.Module):
         logits = (q * head_dim**-0.5) @ k.transpose(-1, -2)
         logits = logits + attn_bias.reshape(bsz, heads, length, length)
         if key_padding_mask is not None:
-            if key_padding_mask.shape != (bsz, length) or key_padding_mask.dtype != torch.bool:
+            if (
+                key_padding_mask.shape != (bsz, length)
+                or key_padding_mask.dtype != torch.bool
+            ):
                 raise ValueError("key_padding_mask must be bool [B, N]")
             if bool(key_padding_mask.all(dim=1).any()):
                 raise ValueError("each graph must contain at least one real token")
@@ -234,10 +224,14 @@ class TransformerEncoderWithPair(nn.Module):
             x, running_pair = layer(x, running_pair, key_padding_mask)
         pair_re = running_pair - pair_bias
         if key_padding_mask is not None:
-            invalid_pairs = key_padding_mask[:, None, :, None] | key_padding_mask[:, None, None, :]
-            pair_re = pair_re.reshape(bsz, num_heads, seq_len, seq_len).masked_fill(
-                invalid_pairs, 0
-            ).reshape(pair_bias.shape)
+            invalid_pairs = (
+                key_padding_mask[:, None, :, None] | key_padding_mask[:, None, None, :]
+            )
+            pair_re = (
+                pair_re.reshape(bsz, num_heads, seq_len, seq_len)
+                .masked_fill(invalid_pairs, 0)
+                .reshape(pair_bias.shape)
+            )
         if self.final_layer_norm is not None:
             x = self.final_layer_norm(x)
         if key_padding_mask is not None:

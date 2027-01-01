@@ -38,7 +38,7 @@ def _aligned_smiles_attrs(data: MolecularData, smiles: str) -> Tensor | None:
     """RDKit-derived attrs when they provably match the sample's atom order."""
 
     expected = int(data.x.shape[0])
-    mol = parse_aligned_mol(smiles, expected)
+    mol = parse_aligned_mol(smiles, expected, data=data)
     if mol is None:
         return None
     if mol.GetNumAtoms() != expected:
@@ -76,14 +76,16 @@ def add_three_d_infomax_inputs(data: MolecularData) -> MolecularData:
         raise TransformError("3D Infomax categorical views have unexpected widths")
     for column, size in enumerate(ATOM_FEATURE_VOCAB_SIZES):
         if atom_attrs.shape[0] and (
-            int(atom_attrs[:, column].min()) < 0 or int(atom_attrs[:, column].max()) >= size
+            int(atom_attrs[:, column].min()) < 0
+            or int(atom_attrs[:, column].max()) >= size
         ):
             raise TransformError(
                 f"3D Infomax atom attribute column {column} exceeds its vocabulary"
             )
     for column, size in enumerate(BOND_FEATURE_VOCAB_SIZES):
         if bond_attrs.shape[0] and (
-            int(bond_attrs[:, column].min()) < 0 or int(bond_attrs[:, column].max()) >= size
+            int(bond_attrs[:, column].min()) < 0
+            or int(bond_attrs[:, column].max()) >= size
         ):
             raise TransformError(
                 f"3D Infomax bond attribute column {column} exceeds its vocabulary"

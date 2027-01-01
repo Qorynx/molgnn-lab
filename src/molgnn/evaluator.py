@@ -37,6 +37,7 @@ class EvaluationResult:
     smiles: tuple[str, ...] | None = None
     logits: Tensor | None = None
     predicted_labels: Tensor | None = None
+    score_type: str = "regression"
 
     @property
     def probabilities(self) -> Tensor | None:
@@ -57,7 +58,9 @@ def evaluate(
     if not isinstance(model, nn.Module):
         raise EvaluationError("model must be a torch.nn.Module")
     evaluation_device = torch.device(device)
-    if not isinstance(task_adapter, (RegressionTaskAdapter, BinaryClassificationTaskAdapter)):
+    if not isinstance(
+        task_adapter, (RegressionTaskAdapter, BinaryClassificationTaskAdapter)
+    ):
         raise EvaluationError("unsupported task adapter for evaluator")
 
     was_training = model.training
@@ -77,15 +80,21 @@ def evaluate(
             for batch_index, batch in enumerate(loader):
                 batch_to = getattr(batch, "to", None)
                 if not callable(batch_to):
-                    raise EvaluationError(f"batch {batch_index} does not support .to(device)")
+                    raise EvaluationError(
+                        f"batch {batch_index} does not support .to(device)"
+                    )
                 device_batch = batch_to(evaluation_device)
                 targets = getattr(device_batch, "y", None)
                 mask = getattr(device_batch, "y_mask", None)
                 sample_ids = getattr(device_batch, "sample_id", None)
                 if not isinstance(targets, Tensor) or not isinstance(mask, Tensor):
-                    raise EvaluationError(f"batch {batch_index} is missing y/y_mask tensors")
+                    raise EvaluationError(
+                        f"batch {batch_index} is missing y/y_mask tensors"
+                    )
                 if not isinstance(sample_ids, Tensor):
-                    raise EvaluationError(f"batch {batch_index} is missing sample_id tensor")
+                    raise EvaluationError(
+                        f"batch {batch_index} is missing sample_id tensor"
+                    )
                 if return_predictions:
                     smiles_values.extend(
                         _batch_smiles(
@@ -96,9 +105,16 @@ def evaluate(
                     )
                 predictions = model(device_batch)
                 if not isinstance(predictions, Tensor):
-                    raise EvaluationError(f"model output at batch {batch_index} must be a Tensor")
+                    raise EvaluationError(
+                        f"model output at batch {batch_index} must be a Tensor"
+                    )
                 try:
-                    batch_loss = task_adapter.loss(predictions, targets, mask)
+                    if isinstance(task_adapter, RegressionTaskAdapter):
+                        batch_loss = task_adapter.evaluation_loss(
+                            predictions, targets, mask
+                        )
+                    else:
+                        batch_loss = task_adapter.loss(predictions, targets, mask)
                 except TaskError as exc:
                     raise EvaluationError(
                         f"invalid task batch at batch {batch_index}: {exc}"
@@ -106,7 +122,9 @@ def evaluate(
                 batch_count = int(mask.sum().item())
                 if batch_loss is not None:
                     if not torch.isfinite(batch_loss).item():
-                        raise EvaluationError(f"non-finite evaluation loss at batch {batch_index}")
+                        raise EvaluationError(
+                            f"non-finite evaluation loss at batch {batch_index}"
+                        )
                     loss_total += float(batch_loss.item()) * batch_count
                     valid_target_count += batch_count
                 sample_count += int(targets.shape[0])
@@ -153,6 +171,9 @@ def evaluate(
         smiles=smiles,
         logits=raw,
         predicted_labels=predicted_labels,
+        score_type="regression"
+        if isinstance(task_adapter, RegressionTaskAdapter)
+        else "probability",
     )
 
 
@@ -177,13 +198,17 @@ def _cat_or_empty(
     return torch.empty(shape, dtype=dtype or torch.float32)
 
 
-def _batch_smiles(value: object, *, expected_count: int, batch_index: int) -> tuple[str, ...]:
+def _batch_smiles(
+    value: object, *, expected_count: int, batch_index: int
+) -> tuple[str, ...]:
     if isinstance(value, str):
         smiles = (value,)
     elif isinstance(value, Sequence):
         smiles = tuple(item for item in value if isinstance(item, str))
         if len(smiles) != len(value):
-            raise EvaluationError(f"batch {batch_index} contains a non-string SMILES value")
+            raise EvaluationError(
+                f"batch {batch_index} contains a non-string SMILES value"
+            )
     else:
         raise EvaluationError(f"batch {batch_index} is missing SMILES values")
     if len(smiles) != expected_count:

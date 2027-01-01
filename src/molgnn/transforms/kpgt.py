@@ -1,4 +1,4 @@
-"""Exact KPGT line-graph, path, and knowledge inputs derived from SMILES.
+"""KPGT line-graph, path, and knowledge inputs derived from SMILES.
 
 Everything in this module is model-specific preparation for the KPGT
 architecture (PAPER: KDD 2022; OFFICIAL CODE revision
@@ -6,7 +6,7 @@ architecture (PAPER: KDD 2022; OFFICIAL CODE revision
 shared featurizer because the canonical schema lacks radical-electron,
 mass, and chiral-center fields required by the official 137/14 layout.
 
-Contract replicated from ``OFFICIAL CODE src/data/featurizer.py``
+The source layout follows ``OFFICIAL CODE src/data/featurizer.py``
 (``smiles_to_graph_tune``) with the fixed downstream settings
 (``max_length=5``, ``n_virtual_nodes=2``, ``add_self_loop=True``):
 
@@ -16,10 +16,11 @@ Contract replicated from ``OFFICIAL CODE src/data/featurizer.py``
 - directed attention edges between line-nodes sharing an atom, along every
   shortest molecular path of 4..6 atoms expressed as line-node sequences,
 - two knowledge nodes (fingerprint indicator ``1``, descriptor indicator
-  ``2``) connected to every earlier node in both directions;
+  ``2``) each connected only to molecular tokens in both directions;
 - a self-loop on every node.
 
-The transform never reads or creates coordinates: KPGT is pure 2-D topology.
+The legacy layout also connects the knowledge nodes to each other and leaves
+out-of-vocabulary one-hot blocks at zero. Both variants use pure 2-D topology.
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ KPGT_VIRTUAL_NODES = 2
 FINGERPRINT_BITS = 512
 
 
-# --- Exact official atom/bond featurizers (dgllife 0.2.8 semantics) ---------
+# The source environment pins dgllife 0.2.9.
 
 _ATOMIC_NUMBERS = list(range(1, 101))
 _DEGREES = list(range(11))
@@ -81,25 +82,23 @@ _BOND_STEREO = (
 )
 
 
-def _one_hot_unknown(value, allowable_set) -> list[bool]:
-    """dgllife ``one_hot_encoding`` with ``encode_unknown=True``.
-
-    dgllife appends one ``None`` bucket and marks it when the value is
-    outside the allowed set; in-set values leave that bucket False.
-    """
-
-    extended = (*allowable_set, None)
-    return [value == item for item in extended]
+def _one_hot(value, allowable_set, source_layout: bool) -> list[bool]:
+    flags = [value == item for item in allowable_set]
+    return [*flags, source_layout and not any(flags)]
 
 
-def _atom_feature_vector(atom: Chem.Atom) -> list[float]:
-    atomic_number_block = _one_hot_unknown(atom.GetAtomicNum(), _ATOMIC_NUMBERS)
-    degree_block = _one_hot_unknown(atom.GetDegree(), _DEGREES)
+def _atom_feature_vector(atom: Chem.Atom, source_layout: bool) -> list[float]:
+    atomic_number_block = _one_hot(atom.GetAtomicNum(), _ATOMIC_NUMBERS, source_layout)
+    degree_block = _one_hot(atom.GetDegree(), _DEGREES, source_layout)
     formal_charge_block = [float(atom.GetFormalCharge())]
-    radical_block = _one_hot_unknown(atom.GetNumRadicalElectrons(), _RADICAL_ELECTRONS)
-    hybridization_block = _one_hot_unknown(atom.GetHybridization(), _HYBRIDIZATIONS)
+    radical_block = _one_hot(
+        atom.GetNumRadicalElectrons(), _RADICAL_ELECTRONS, source_layout
+    )
+    hybridization_block = _one_hot(
+        atom.GetHybridization(), _HYBRIDIZATIONS, source_layout
+    )
     aromatic_block = [bool(atom.GetIsAromatic())]
-    total_h_block = _one_hot_unknown(atom.GetTotalNumHs(), _TOTAL_H)
+    total_h_block = _one_hot(atom.GetTotalNumHs(), _TOTAL_H, source_layout)
     chiral_center_block = [bool(atom.HasProp("_ChiralityPossible"))]
     if not atom.HasProp("_CIPCode"):
         chirality_block = [False, False]
@@ -125,11 +124,11 @@ def _atom_feature_vector(atom: Chem.Atom) -> list[float]:
     return values
 
 
-def _bond_feature_vector(bond: Chem.Bond) -> list[float]:
-    type_block = _one_hot_unknown(bond.GetBondType(), _BOND_TYPES)
+def _bond_feature_vector(bond: Chem.Bond, source_layout: bool) -> list[float]:
+    type_block = _one_hot(bond.GetBondType(), _BOND_TYPES, source_layout)
     conjugated_block = [bool(bond.GetIsConjugated())]
     ring_block = [bool(bond.IsInRing())]
-    stereo_block = _one_hot_unknown(bond.GetStereo(), _BOND_STEREO)
+    stereo_block = _one_hot(bond.GetStereo(), _BOND_STEREO, source_layout)
     values = [*type_block, *conjugated_block, *ring_block, *stereo_block]
     if len(values) != D_EDGE_FEATS:
         raise AssertionError("KPGT bond feature width must be 14")
@@ -160,18 +159,23 @@ def compute_kpgt_fingerprint(mol: Chem.Mol) -> list[float]:
 # --- Line graph / path construction -----------------------------------------
 
 
-def build_kpgt_line_graph(smiles: str) -> dict[str, object]:
-    """Replicate ``smiles_to_graph_tune`` for the fixed downstream contract."""
+def build_kpgt_line_graph(
+    smiles: str, *, source_layout: bool = False
+) -> dict[str, object]:
+    """Build the registered legacy graph or the two independent knowledge stars."""
 
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         raise TransformError(f"invalid SMILES for KPGT inputs: {smiles!r}")
+    input_mol = mol
     new_order = Chem.rdmolfiles.CanonicalRankAtoms(mol)
     mol = Chem.rdmolops.RenumberAtoms(mol, new_order)
 
     n_atoms = mol.GetNumAtoms()
     vocab = _shared_vocab()
-    atom_features = [_atom_feature_vector(atom) for atom in mol.GetAtoms()]
+    atom_features = [
+        _atom_feature_vector(atom, source_layout) for atom in mol.GetAtoms()
+    ]
 
     virtual_placeholder_atom = [float(VIRTUAL_ATOM_FEATURE_PLACEHOLDER)] * D_NODE_FEATS
     placeholder_bond = [float(VIRTUAL_BOND_FEATURE_PLACEHOLDER)] * D_EDGE_FEATS
@@ -186,9 +190,11 @@ def build_kpgt_line_graph(smiles: str) -> dict[str, object]:
 
     bonded_atoms: set[int] = set()
     for triplet_id, bond in enumerate(mol.GetBonds()):
-        first, second = sorted((bond.GetBeginAtom().GetIdx(), bond.GetEndAtom().GetIdx()))
+        first, second = sorted(
+            (bond.GetBeginAtom().GetIdx(), bond.GetEndAtom().GetIdx())
+        )
         begin_end.append([atom_features[first], atom_features[second]])
-        bond_feature = _bond_feature_vector(bond)
+        bond_feature = _bond_feature_vector(bond, source_layout)
         bond_attrs.append(bond_feature)
         bonded_atoms.add(first)
         bonded_atoms.add(second)
@@ -218,7 +224,9 @@ def build_kpgt_line_graph(smiles: str) -> dict[str, object]:
     virtual_path_flags: list[int] = []
     self_loop_flags: list[int] = []
 
-    def add_edge(source: int, target: int, path: list[int], *, virtual: int, self_loop: int) -> None:
+    def add_edge(
+        source: int, target: int, path: list[int], *, virtual: int, self_loop: int
+    ) -> None:
         edges.append((source, target))
         paths.append(path)
         virtual_path_flags.append(virtual)
@@ -227,9 +235,7 @@ def build_kpgt_line_graph(smiles: str) -> dict[str, object]:
     # Line-graph edges: permutations of the triplets sharing each atom.
     for atom_id in range(n_atoms):
         node_ids = [
-            int(value)
-            for value in pair_to_triplet[atom_id]
-            if not math.isnan(value)
+            int(value) for value in pair_to_triplet[atom_id] if not math.isnan(value)
         ]
         if len(node_ids) < 2:
             continue
@@ -237,7 +243,11 @@ def build_kpgt_line_graph(smiles: str) -> dict[str, object]:
             for target in node_ids:
                 if source == target:
                     continue
-                path = [int(source)] + [VIRTUAL_PATH_INDICATOR] * (KPGT_PATH_LENGTH - 2) + [int(target)]
+                path = (
+                    [int(source)]
+                    + [VIRTUAL_PATH_INDICATOR] * (KPGT_PATH_LENGTH - 2)
+                    + [int(target)]
+                )
                 add_edge(int(source), int(target), path, virtual=0, self_loop=0)
 
     # Molecular shortest paths of 4..6 atoms expressed over shared line-nodes.
@@ -264,17 +274,42 @@ def build_kpgt_line_graph(smiles: str) -> dict[str, object]:
             end_triplet = triplet_ids[-1]
             middle = triplet_ids[1:-1]
             padding = KPGT_PATH_LENGTH - len(middle) - 2
-            triplet_path = [start_triplet, *middle, *([VIRTUAL_PATH_INDICATOR] * padding), end_triplet]
+            triplet_path = [
+                start_triplet,
+                *middle,
+                *([VIRTUAL_PATH_INDICATOR] * padding),
+                end_triplet,
+            ]
             add_edge(start_triplet, end_triplet, triplet_path, virtual=0, self_loop=0)
 
-    # Two knowledge nodes connected to all previously created nodes.
+    token_count = len(begin_end)
     for knowledge_index in range(KPGT_VIRTUAL_NODES):
         knowledge_id = len(begin_end)
-        for existing in range(knowledge_id):
-            forward = [knowledge_id] + [VIRTUAL_PATH_INDICATOR] * (KPGT_PATH_LENGTH - 2) + [existing]
-            backward = [existing] + [VIRTUAL_PATH_INDICATOR] * (KPGT_PATH_LENGTH - 2) + [knowledge_id]
-            add_edge(knowledge_id, existing, forward, virtual=knowledge_index + 1, self_loop=0)
-            add_edge(existing, knowledge_id, backward, virtual=knowledge_index + 1, self_loop=0)
+        for existing in range(token_count if source_layout else knowledge_id):
+            forward = (
+                [knowledge_id]
+                + [VIRTUAL_PATH_INDICATOR] * (KPGT_PATH_LENGTH - 2)
+                + [existing]
+            )
+            backward = (
+                [existing]
+                + [VIRTUAL_PATH_INDICATOR] * (KPGT_PATH_LENGTH - 2)
+                + [knowledge_id]
+            )
+            add_edge(
+                knowledge_id,
+                existing,
+                forward,
+                virtual=knowledge_index + 1,
+                self_loop=0,
+            )
+            add_edge(
+                existing,
+                knowledge_id,
+                backward,
+                virtual=knowledge_index + 1,
+                self_loop=0,
+            )
         begin_end.append(
             [list(virtual_placeholder_atom), list(virtual_placeholder_atom)]
         )
@@ -288,8 +323,9 @@ def build_kpgt_line_graph(smiles: str) -> dict[str, object]:
         loop_path = [node] + [VIRTUAL_PATH_INDICATOR] * (KPGT_PATH_LENGTH - 2) + [node]
         add_edge(node, node, loop_path, virtual=0, self_loop=1)
 
-    fingerprint = compute_kpgt_fingerprint(mol)
-    descriptor = compute_rdkit2d_normalized(mol)
+    knowledge_mol = input_mol if source_layout else mol
+    fingerprint = compute_kpgt_fingerprint(knowledge_mol)
+    descriptor = compute_rdkit2d_normalized(knowledge_mol, source_layout=source_layout)
 
     return {
         "begin_end": begin_end,
@@ -305,19 +341,23 @@ def build_kpgt_line_graph(smiles: str) -> dict[str, object]:
     }
 
 
-def add_kpgt_inputs(data: MolecularData) -> MolecularData:
+def add_kpgt_inputs(
+    data: MolecularData, *, source_layout: bool = False
+) -> MolecularData:
     """Attach exact KPGT topology, knowledge, and path tensors to one sample."""
 
     smiles = getattr(data, "smiles", None)
     if not isinstance(smiles, str) or not smiles:
         sample = _sample_id(data)
-        raise TransformError(f"sample {sample} requires a non-empty 'smiles' for KPGT inputs")
+        raise TransformError(
+            f"sample {sample} requires a non-empty 'smiles' for KPGT inputs"
+        )
     if getattr(data, "batch", None) is not None:
         raise TransformError(
             f"sample {_sample_id(data)} is already batched; KPGT inputs must be derived before batching"
         )
 
-    graph = build_kpgt_line_graph(smiles)
+    graph = build_kpgt_line_graph(smiles, source_layout=source_layout)
     transformed = data.clone()
     transformed.kpgt_begin_end = torch.tensor(
         graph["begin_end"], dtype=torch.float32
@@ -325,7 +365,9 @@ def add_kpgt_inputs(data: MolecularData) -> MolecularData:
     transformed.kpgt_bond_attr = torch.tensor(
         graph["bond_attrs"], dtype=torch.float32
     ).reshape(len(graph["indicators"]), D_EDGE_FEATS)
-    transformed.kpgt_node_indicator = torch.tensor(graph["indicators"], dtype=torch.long)
+    transformed.kpgt_node_indicator = torch.tensor(
+        graph["indicators"], dtype=torch.long
+    )
     transformed.kpgt_triplet_label = torch.tensor(graph["labels"], dtype=torch.long)
     edge_index = (
         torch.tensor(graph["edges"], dtype=torch.long).t().contiguous()
@@ -336,7 +378,9 @@ def add_kpgt_inputs(data: MolecularData) -> MolecularData:
     transformed.kpgt_path_index = torch.tensor(
         graph["paths"], dtype=torch.long
     ).reshape(edge_index.shape[1], KPGT_PATH_LENGTH)
-    transformed.kpgt_virtual_path = torch.tensor(graph["virtual_path"], dtype=torch.bool)
+    transformed.kpgt_virtual_path = torch.tensor(
+        graph["virtual_path"], dtype=torch.bool
+    )
     transformed.kpgt_self_loop = torch.tensor(graph["self_loop"], dtype=torch.bool)
     transformed.kpgt_fingerprint = torch.tensor(
         graph["fingerprint"], dtype=torch.float32

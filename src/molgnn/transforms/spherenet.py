@@ -30,7 +30,7 @@ from ..models.spherenet_2022.constants import SPHERENET_CUTOFF
 from .base import TransformError, geometry_is_proxy, with_shared_geometry
 
 
-def add_spherenet_inputs(data: MolecularData) -> MolecularData:
+def add_spherenet_inputs(data: MolecularData, *, dig: bool = False) -> MolecularData:
     """Attach SphereNet's radius/triplet/torsion index contract.
 
     The input is one *unbatched* coordinate-backed molecular sample.  Native
@@ -62,7 +62,9 @@ def add_spherenet_inputs(data: MolecularData) -> MolecularData:
     assert isinstance(atomic_number, Tensor)
     assert isinstance(pos, Tensor)
 
-    edge_index = _radius_edge_index(pos, sample=sample)
+    if dig and torch.any(atomic_number > 94):
+        raise TransformError(f"sample {sample} exceeds DIG's atomic number limit of 94")
+    edge_index = _radius_edge_index(pos, sample=sample, dig=dig)
     triplet_edge_index = _triplet_edge_index(
         edge_index, num_nodes=atomic_number.shape[0]
     )
@@ -113,58 +115,46 @@ def _validate_inputs(
         )
 
 
-def _radius_edge_index(pos: Tensor, *, sample: int | str) -> Tensor:
+def _radius_edge_index(pos: Tensor, *, sample: int | str, dig: bool = False) -> Tensor:
     """Return source-major deterministic directed edges inside the cutoff."""
 
     node_count = pos.shape[0]
     nodes = torch.arange(node_count, dtype=torch.long, device=pos.device)
     source = nodes.repeat_interleave(node_count)
     target = nodes.repeat(node_count)
-    pair_distances = torch.cdist(pos, pos, p=2).reshape(-1)
+    pair_distances = torch.cdist(
+        pos, pos, p=2, compute_mode="donot_use_mm_for_euclid_dist"
+    ).reshape(-1)
     cutoff = pos.new_tensor(SPHERENET_CUTOFF)
     non_self = source != target
     if bool(((pair_distances == 0) & non_self).any()):
         raise TransformError(f"sample {sample} pos must not contain coincident atoms")
+    if dig:
+        keep = non_self & (pair_distances < cutoff)
+        if torch.any(keep.view(node_count, node_count).sum(1) > 32):
+            raise TransformError(f"sample {sample} exceeds DIG's 32-neighbor limit")
+        return torch.stack((target[keep], source[keep]))
     keep = non_self & (pair_distances <= cutoff)
     return torch.stack((source[keep], target[keep]), dim=0).contiguous()
 
 
-def _triplet_edge_index(
-    edge_index: Tensor, *, num_nodes: int
-) -> Tensor:
-    """Build deterministic non-backtracking ``[k -> j, j -> i]`` edge ids.
-
-    Triplets are enumerated per current edge ``j -> i`` in edge order, with
-    incoming edges ``k -> j`` in edge order, excluding ``k == i``.
-    """
-
-    edge_count = edge_index.shape[1]
-    if edge_count == 0:
-        return torch.empty((2, 0), dtype=torch.long, device=edge_index.device)
-
+def _incoming_excluding_reverse(
+    edge_index: Tensor, current: Tensor, num_nodes: int
+) -> tuple[Tensor, Tensor]:
+    """Collect k -> j for each selected j -> i, in source order within each center."""
     source, target = edge_index
-    incoming_parts: list[Tensor] = []
-    current_parts: list[Tensor] = []
-    for current in range(edge_count):
-        center = int(source[current])
-        incoming = torch.nonzero(target == center, as_tuple=False).flatten()
-        if incoming.numel() == 0:
-            continue
-        # k -> j edges whose source k is not the current target i.
-        backtracking = source[incoming] == int(target[current])
-        keep = incoming[~backtracking]
-        if keep.numel() == 0:
-            continue
-        incoming_parts.append(keep)
-        current_parts.append(
-            torch.full((keep.numel(),), current, dtype=torch.long, device=edge_index.device)
-        )
+    incoming = edge_index.new_full((num_nodes, num_nodes), -1)
+    incoming[target, source] = torch.arange(source.numel(), device=source.device)
+    candidates = incoming[source[current]]
+    candidates.scatter_(1, target[current, None], -1)
+    row, neighbor = (candidates >= 0).nonzero(as_tuple=True)
+    return row, candidates[row, neighbor]
 
-    if not incoming_parts:
-        return torch.empty((2, 0), dtype=torch.long, device=edge_index.device)
-    return torch.stack(
-        (torch.cat(incoming_parts), torch.cat(current_parts)), dim=0
-    ).contiguous()
+
+def _triplet_edge_index(edge_index: Tensor, *, num_nodes: int) -> Tensor:
+    edges = torch.arange(edge_index.size(1), device=edge_index.device)
+    current, incoming = _incoming_excluding_reverse(edge_index, edges, num_nodes)
+    return torch.stack((incoming, current))
 
 
 def _torsion_pair_index(
@@ -173,51 +163,10 @@ def _torsion_pair_index(
     *,
     num_nodes: int,
 ) -> Tensor:
-    """Build ``[triplet_id, candidate_incoming_edge_id]`` torsion pairs.
-
-    For every base triplet ``k -> j -> i``, every incoming edge ``k_n -> j``
-    with ``k_n != i`` is a candidate (the self-reference ``k_n == k`` stays in
-    the set).  Candidates are enumerated in edge order.
-    """
-
-    if triplet_edge_index.shape[1] == 0:
-        return torch.empty((2, 0), dtype=torch.long, device=edge_index.device)
-
-    source, target = edge_index
-    # incoming_by_center[c] lists edge ids of k_n -> c in edge order.
-    incoming_by_center: list[list[int]] = [[] for _ in range(num_nodes)]
-    for edge_id in range(edge_index.shape[1]):
-        incoming_by_center[int(target[edge_id])].append(edge_id)
-
-    triplet_ids: list[Tensor] = []
-    candidate_ids: list[Tensor] = []
-    num_triplets = triplet_edge_index.shape[1]
-    for triplet_id in range(num_triplets):
-        idx_ji = int(triplet_edge_index[1, triplet_id])
-        center = int(source[idx_ji])  # j
-        current_target = int(target[idx_ji])  # i
-        candidates = [
-            edge_id
-            for edge_id in incoming_by_center[center]
-            if int(source[edge_id]) != current_target
-        ]
-        if not candidates:
-            continue
-        triplet_ids.append(
-            torch.full(
-                (len(candidates),),
-                triplet_id,
-                dtype=torch.long,
-                device=edge_index.device,
-            )
-        )
-        candidate_ids.append(
-            torch.tensor(candidates, dtype=torch.long, device=edge_index.device)
-        )
-
-    if not triplet_ids:
-        return torch.empty((2, 0), dtype=torch.long, device=edge_index.device)
-    return torch.stack((torch.cat(triplet_ids), torch.cat(candidate_ids)), dim=0).contiguous()
+    triplet, candidate = _incoming_excluding_reverse(
+        edge_index, triplet_edge_index[1], num_nodes
+    )
+    return torch.stack((triplet, candidate))
 
 
 def _sample_id(data: MolecularData) -> int | str:

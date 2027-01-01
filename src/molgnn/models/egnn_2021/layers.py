@@ -14,7 +14,6 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.utils import scatter
 
-
 # Module-level constant — kept here rather than on the class so the supported
 # coordinate aggregation modes are easy to enumerate from outside.
 _COORDS_AGGREGATION_MODES = ("mean", "sum")
@@ -50,6 +49,8 @@ class EGCL(nn.Module):
         tanh: bool = False,
         coords_agg: str = "mean",
         dropout: float = 0.0,
+        node_attr_dim: int = 0,
+        fixed_coordinates: bool = False,
     ) -> None:
         super().__init__()
         _positive_int(hidden_dim, "hidden_dim")
@@ -90,7 +91,7 @@ class EGCL(nn.Module):
         # separate node attribute but the canonical 153-dim features are
         # already used as the initial embedding by the outer ``EGNN`` model.
         self.node_mlp = nn.Sequential(
-            nn.Linear(hidden_dim + hidden_dim, hidden_dim),
+            nn.Linear(hidden_dim + hidden_dim + node_attr_dim, hidden_dim),
             act_fn,
             nn.Linear(hidden_dim, hidden_dim),
         )
@@ -110,7 +111,7 @@ class EGCL(nn.Module):
             # Optional tanh bound on the coord weight; off by default
             # because the paper notes it can hurt accuracy.
             coord_layers.append(nn.Tanh())
-        self.coord_mlp = nn.Sequential(*coord_layers)
+        self.coord_mlp = None if fixed_coordinates else nn.Sequential(*coord_layers)
 
         # Optional edge attention — multiplicative gate on the message
         # embedding, matching the upstream's ``attention`` switch.
@@ -130,6 +131,7 @@ class EGCL(nn.Module):
         edge_index: Tensor,
         coord: Tensor,
         edge_attr: Tensor | None = None,
+        node_attr: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor | None]:
         """Return updated ``(h, coord, edge_attr)`` after one EGCL hop.
 
@@ -148,7 +150,7 @@ class EGCL(nn.Module):
         src, dst = edge_index[0], edge_index[1]
         radial, coord_diff = self._coord2radial(coord, src, dst)
 
-        # ---- Edge MLP (Eq. 3) -----------------------------------------------
+        # Edge MLP (Eq. 3)
         h_src = h[src]
         h_dst = h[dst]
         edge_input = [h_src, h_dst, radial]
@@ -158,34 +160,16 @@ class EGCL(nn.Module):
         if self.attention:
             m_ij = m_ij * self.att_mlp(m_ij)
 
-        # ---- Coordinate update (Eq. 4) -------------------------------------
-        coord_weight = self.coord_mlp(m_ij)
-        # Per-edge translation: ``(x_i - x_j) * coord_weight``.  Aggregated
-        # by source atom so each atom receives the vector field induced by
-        # all of its line-graph neighbours.  The clamp mirrors the upstream
-        # ``gcl.py`` guard rail (always applied to the *full* per-edge
-        # translation, not the bare weight) — only triggers in pathological
-        # cases but prevents NaNs from exploding gradients.
-        coord_msg = torch.clamp(
-            coord_diff * coord_weight, min=-100.0, max=100.0
-        )
-        if self.coords_agg == "mean":
-            coord_agg = scatter(
-                coord_msg, src, dim=0, dim_size=coord.shape[0], reduce="mean"
-            )
-        else:
-            coord_agg = scatter(
-                coord_msg, src, dim=0, dim_size=coord.shape[0], reduce="sum"
-            )
-        coord_new = coord + coord_agg
+        coord_new = self._update_coordinates(coord, coord_diff, m_ij, src)
 
-        # ---- Node update (Eq. 5 + 6) ---------------------------------------
+        # Node update (Eq. 5 + 6)
         # Sum aggregation over incoming messages — ``scatter_add`` with
         # ``src`` groups by source atom which matches the upstream
         # ``unsorted_segment_sum(..., row, ...)`` where ``row`` is the
         # source index of the directed edge.
         m_i = scatter(m_ij, src, dim=0, dim_size=h.shape[0], reduce="sum")
-        node_input = torch.cat((h, m_i), dim=-1)
+        node_parts = (h, m_i) if node_attr is None else (h, m_i, node_attr)
+        node_input = torch.cat(node_parts, dim=-1)
         node_msg = self.node_mlp(node_input)
         if self.recurrent:
             # Residual on the invariant features (matches the upstream
@@ -195,6 +179,17 @@ class EGCL(nn.Module):
             h_new = self.dropout_layer(node_msg)
 
         return h_new, coord_new, edge_attr
+
+    def _update_coordinates(
+        self, coord: Tensor, coord_diff: Tensor, messages: Tensor, source: Tensor
+    ) -> Tensor:
+        if self.coord_mlp is None:
+            return coord
+        weights = self.coord_mlp(messages)
+        displacement = torch.clamp(coord_diff * weights, min=-100.0, max=100.0)
+        return coord + scatter(
+            displacement, source, dim=0, dim_size=coord.shape[0], reduce=self.coords_agg
+        )
 
     def _coord2radial(
         self,

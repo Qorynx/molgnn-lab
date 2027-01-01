@@ -13,6 +13,7 @@ from torch import Tensor
 
 from ..data import MolecularData
 from .base import TransformError
+from .native_features import source_molecule
 
 COLEY_2017_ATOM_DIM = 32
 COLEY_2017_BOND_DIM = 8
@@ -28,8 +29,10 @@ def add_coley_2017_features(data: MolecularData) -> MolecularData:
 
     smiles = getattr(data, "smiles", None)
     if not isinstance(smiles, str) or not smiles:
-        raise TransformError(f"sample {_sample_id(data)} is missing source SMILES metadata")
-    mol = Chem.MolFromSmiles(smiles)
+        raise TransformError(
+            f"sample {_sample_id(data)} is missing source SMILES metadata"
+        )
+    mol = source_molecule(data, smiles)
     if mol is None:
         raise TransformError(f"sample {_sample_id(data)} has invalid source SMILES")
 
@@ -37,12 +40,20 @@ def add_coley_2017_features(data: MolecularData) -> MolecularData:
     edge_index = getattr(data, "edge_index", None)
     if not isinstance(canonical_x, Tensor) or canonical_x.ndim != 2:
         raise TransformError(f"sample {_sample_id(data)} has invalid x")
-    if not isinstance(edge_index, Tensor) or edge_index.ndim != 2 or edge_index.shape[0] != 2:
+    if (
+        not isinstance(edge_index, Tensor)
+        or edge_index.ndim != 2
+        or edge_index.shape[0] != 2
+    ):
         raise TransformError(f"sample {_sample_id(data)} has invalid edge_index")
     if edge_index.dtype != torch.long:
-        raise TransformError(f"sample {_sample_id(data)} edge_index must have dtype torch.long")
+        raise TransformError(
+            f"sample {_sample_id(data)} edge_index must have dtype torch.long"
+        )
     if mol.GetNumAtoms() != canonical_x.shape[0]:
-        raise TransformError(f"sample {_sample_id(data)} source SMILES atom count does not match x")
+        raise TransformError(
+            f"sample {_sample_id(data)} source SMILES atom count does not match x"
+        )
 
     expected_edges = [
         direction
@@ -70,7 +81,9 @@ def add_coley_2017_features(data: MolecularData) -> MolecularData:
     edge_tensor = (
         torch.tensor(edge_rows, dtype=torch.float32, device=edge_index.device)
         if edge_rows
-        else torch.empty((0, COLEY_2017_BOND_DIM), dtype=torch.float32, device=edge_index.device)
+        else torch.empty(
+            (0, COLEY_2017_BOND_DIM), dtype=torch.float32, device=edge_index.device
+        )
     )
 
     if atom_tensor.shape != (mol.GetNumAtoms(), COLEY_2017_ATOM_DIM):
@@ -78,7 +91,9 @@ def add_coley_2017_features(data: MolecularData) -> MolecularData:
     if edge_tensor.shape != (edge_index.shape[1], COLEY_2017_BOND_DIM):
         raise AssertionError("Coley bond feature dimension mismatch")
     if not torch.isfinite(atom_tensor).all() or not torch.isfinite(edge_tensor).all():
-        raise TransformError(f"sample {_sample_id(data)} produced non-finite Coley features")
+        raise TransformError(
+            f"sample {_sample_id(data)} produced non-finite Coley features"
+        )
 
     transformed = data.clone()
     transformed.mge_x = atom_tensor
@@ -127,7 +142,7 @@ def _bond_features(bond: Chem.Bond) -> list[float]:
     ]
 
 
-def _one_hot_last(value: int | float, choices: Sequence[int | float]) -> list[float]:
+def _one_hot_last(value: float, choices: Sequence[int | float]) -> list[float]:
     index = choices.index(value) if value in choices else len(choices) - 1
     return [float(position == index) for position in range(len(choices))]
 

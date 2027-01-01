@@ -63,7 +63,13 @@ class RunPaths:
         experiment_dir = root_path / experiment_name
         seed_dir = experiment_dir / f"seed_{seed:03d}"
         experiment_dir.mkdir(parents=True, exist_ok=True)
-        seed_dir.mkdir(parents=True, exist_ok=True)
+        if initialize_status:
+            try:
+                seed_dir.mkdir(exist_ok=False)
+            except FileExistsError as exc:
+                raise ArtifactError(
+                    f"Run already exists; use a new experiment name: {seed_dir}"
+                ) from exc
         paths = cls(
             experiment_dir=experiment_dir,
             seed_dir=seed_dir,
@@ -79,19 +85,6 @@ class RunPaths:
             test_predictions_csv=seed_dir / "test_predictions.csv",
         )
         if initialize_status:
-            for artifact in (
-                paths.config_yaml,
-                paths.run_results_json,
-                paths.status_json,
-                paths.test_history_csv,
-                paths.best_checkpoint,
-                paths.last_checkpoint,
-                paths.test_predictions_csv,
-                seed_dir / "split.csv",
-                seed_dir / "loss_history.csv",
-                seed_dir / "metrics_history.csv",
-            ):
-                artifact.unlink(missing_ok=True)
             paths.set_status("pending")
         return paths
 
@@ -157,13 +150,11 @@ class RunPaths:
         payload = _read_run_results(self.run_results_json)
         training = cast(dict[str, object], payload["training"])
         epochs = cast(list[object], training["epochs"])
-        epochs.append(
-            {
-                "epoch": loss_epoch,
-                "loss": loss,
-                "metrics": metrics,
-            }
-        )
+        entry = {"epoch": loss_epoch, "loss": loss, "metrics": metrics}
+        terms = _mapping_row(row).get("objective_terms")
+        if terms:
+            entry["objective_terms"] = terms
+        epochs.append(entry)
         _write_json_atomic(self.run_results_json, payload)
         return self.run_results_json
 
@@ -183,11 +174,13 @@ class RunPaths:
         targets = getattr(result, "targets", None)
         mask = getattr(result, "mask", None)
         smiles = getattr(result, "smiles", None)
+        sample_ids = getattr(result, "sample_ids", None)
         if not (
             isinstance(predictions, torch.Tensor)
             and isinstance(targets, torch.Tensor)
             and isinstance(mask, torch.Tensor)
             and isinstance(smiles, tuple)
+            and isinstance(sample_ids, torch.Tensor)
             and all(isinstance(value, str) for value in smiles)
         ):
             raise ArtifactError(
@@ -201,6 +194,8 @@ class RunPaths:
             raise ArtifactError("test prediction tensors must have identical shapes")
         if len(smiles) != targets.shape[0]:
             raise ArtifactError("SMILES count must match the test sample count")
+        if sample_ids.numel() != targets.shape[0]:
+            raise ArtifactError("Sample IDs must match the test sample count")
         rows: list[dict[str, object]] = []
         for sample_index in range(targets.shape[0]):
             target_values = [
@@ -223,15 +218,27 @@ class RunPaths:
                 prediction_value = json.dumps(prediction_values, separators=(",", ":"))
             rows.append(
                 {
+                    "sample_id": int(sample_ids.reshape(-1)[sample_index]),
                     "smiles": smiles[sample_index],
                     "target": target_value,
                     "prediction": prediction_value,
+                    "mask": json.dumps(
+                        mask[sample_index].tolist(), separators=(",", ":")
+                    ),
+                    "score_type": result.score_type,
                 }
             )
         _write_csv_atomic(
             self.test_predictions_csv,
             rows,
-            preferred_header=("smiles", "target", "prediction"),
+            preferred_header=(
+                "sample_id",
+                "smiles",
+                "target",
+                "prediction",
+                "mask",
+                "score_type",
+            ),
         )
         return self.test_predictions_csv
 
@@ -253,6 +260,22 @@ class RunPaths:
 
     def mark_failed(self, error: BaseException) -> Path:
         return self.set_status("failed", error=error)
+
+
+def claim_experiment_directory(root: Path, experiment_name: str) -> Path:
+    root = root.expanduser().resolve()
+    destination = (root / experiment_name).resolve()
+    if destination.parent != root or destination == root:
+        raise ArtifactError(
+            "Experiment directory must be an immediate child of output_dir"
+        )
+    try:
+        destination.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise ArtifactError(
+            f"Experiment already exists; use a new name: {destination}"
+        ) from exc
+    return destination
 
 
 def _empty_run_results() -> dict[str, object]:

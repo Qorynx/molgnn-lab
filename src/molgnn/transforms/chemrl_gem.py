@@ -2,19 +2,66 @@
 
 from __future__ import annotations
 
+import numpy as np
 import torch
-from rdkit import Chem
 from torch import Tensor
 
 from ..data import MolecularData
 from ..models.chemrl_gem_2022.constants import (
+    ATOM_FEATURE_NAMES,
     BOND_FEATURE_NAMES,
+    legacy_category_id,
     self_loop_id,
 )
 from .base import TransformError, geometry_is_proxy, with_shared_geometry
+from .native_features import native_graph
 
 
-def add_chemrl_gem_inputs(data: MolecularData) -> MolecularData:
+def _compoundkit_features(data: MolecularData) -> tuple[Tensor, Tensor, Tensor]:
+    mol, _ = native_graph(data)
+    atoms = []
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() == 0:
+            raise TransformError(
+                f"sample {_sample_id(data)} GEM does not support dummy atoms"
+            )
+        values = (
+            atom.GetAtomicNum(),
+            atom.GetFormalCharge(),
+            atom.GetDegree(),
+            atom.GetChiralTag(),
+            atom.GetTotalNumHs(),
+            atom.GetIsAromatic(),
+            atom.GetHybridization(),
+        )
+        atoms.append(
+            [
+                legacy_category_id(value, name=name)
+                for name, value in zip(ATOM_FEATURE_NAMES, values)
+            ]
+        )
+
+    edges = []
+    features = []
+    for bond in mol.GetBonds():
+        start, end = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        edges.extend(((start, end), (end, start)))
+        values = (bond.GetBondDir(), bond.GetBondType(), bond.IsInRing())
+        categories = [
+            legacy_category_id(value, name=name)
+            for name, value in zip(BOND_FEATURE_NAMES, values)
+        ]
+        features.extend((categories, categories))
+    return (
+        data.edge_index.new_tensor(atoms),
+        data.edge_index.new_tensor(edges).reshape(-1, 2).t().contiguous(),
+        data.edge_index.new_tensor(features).reshape(-1, len(BOND_FEATURE_NAMES)),
+    )
+
+
+def add_chemrl_gem_inputs(
+    data: MolecularData, *, source_layout: bool = False
+) -> MolecularData:
     """Attach GEM's directed atom graph, line graph, lengths and angles.
 
     The transform preserves canonical ``edge_index`` and builds the source
@@ -24,7 +71,9 @@ def add_chemrl_gem_inputs(data: MolecularData) -> MolecularData:
 
     sample = _sample_id(data)
     if getattr(data, "batch", None) is not None:
-        raise TransformError(f"sample {sample} is already batched; GEM inputs are per-sample")
+        raise TransformError(
+            f"sample {sample} is already batched; GEM inputs are per-sample"
+        )
     data = with_shared_geometry(data)
     atomic_number = getattr(data, "atomic_number", None)
     pos = getattr(data, "pos", None)
@@ -38,8 +87,11 @@ def add_chemrl_gem_inputs(data: MolecularData) -> MolecularData:
     assert isinstance(edge_index, Tensor)
     assert isinstance(edge_attr, Tensor)
 
-    atom_attr = _atom_attributes(x, atomic_number)
-    bond_attr = _bond_attributes(edge_attr)
+    if source_layout:
+        atom_attr, edge_index, bond_attr = _compoundkit_features(data)
+    else:
+        atom_attr = _atom_attributes(x, atomic_number)
+        bond_attr = _bond_attributes(edge_attr)
     node_count = atomic_number.shape[0]
     loops = torch.arange(node_count, dtype=torch.long, device=edge_index.device)
     loop_index = torch.stack((loops, loops), dim=0)
@@ -50,9 +102,14 @@ def add_chemrl_gem_inputs(data: MolecularData) -> MolecularData:
         device=edge_index.device,
     )
     gem_bond_attr = torch.cat((bond_attr, loop_attr), dim=0)
-    source, target = gem_edge_index
-    gem_bond_length = torch.linalg.vector_norm(pos[target] - pos[source], dim=-1)
-    angle_edge_index, angles = _bond_angle_graph(gem_edge_index, pos)
+    if source_layout:
+        gem_bond_length, angle_edge_index, angles = _compoundkit_geometry(
+            gem_edge_index, pos
+        )
+    else:
+        source, target = gem_edge_index
+        gem_bond_length = torch.linalg.vector_norm(pos[target] - pos[source], dim=-1)
+        angle_edge_index, angles = _bond_angle_graph(gem_edge_index, pos)
 
     transformed = data.clone()
     transformed.chemrl_gem_atom_attr = atom_attr
@@ -67,6 +124,34 @@ def add_chemrl_gem_inputs(data: MolecularData) -> MolecularData:
     return transformed
 
 
+def _compoundkit_geometry(
+    edge_index: Tensor, pos: Tensor
+) -> tuple[Tensor, Tensor, Tensor]:
+    """Match the NumPy float32 norms and dot products used for near-π turns in Compound3DKit."""
+    sources, targets = edge_index.detach().cpu().numpy()
+    xyz = pos.detach().cpu().numpy()
+    vectors = xyz[targets] - xyz[sources]
+    lengths = np.array([np.linalg.norm(vector) for vector in vectors], dtype=np.float32)
+    directions = vectors / (lengths[:, None] + np.float32(1.0e-5))
+    incoming = [[] for _ in xyz]
+    for index, atom in enumerate(targets):
+        incoming[atom].append(index)
+    pairs = []
+    angles = []
+    for second, center in enumerate(sources):
+        for first in incoming[center]:
+            if first == second:
+                continue
+            pairs.append((first, second))
+            if lengths[first] == 0 or lengths[second] == 0:
+                angles.append(0.0)
+            else:
+                cosine = np.dot(directions[first], directions[second])
+                angles.append(np.arccos(cosine))
+    line = edge_index.new_tensor(pairs).reshape(-1, 2).t().contiguous()
+    return pos.new_tensor(lengths), line, pos.new_tensor(angles)
+
+
 def _validate_inputs(
     atomic_number: object,
     pos: object,
@@ -76,17 +161,53 @@ def _validate_inputs(
     *,
     sample: int | str,
 ) -> None:
-    if not isinstance(atomic_number, Tensor) or atomic_number.ndim != 1 or atomic_number.numel() < 1 or atomic_number.dtype != torch.long:
-        raise TransformError(f"sample {sample} atomic_number must be a non-empty long vector")
-    if not isinstance(pos, Tensor) or pos.shape != (atomic_number.shape[0], 3) or pos.dtype != torch.float32 or not bool(torch.isfinite(pos).all()):
-        raise TransformError(f"sample {sample} pos must have shape [N, 3] and finite float32 values")
-    if not isinstance(x, Tensor) or x.ndim != 2 or x.shape[0] != atomic_number.shape[0] or x.dtype != torch.float32 or x.shape[1] < 153:
-        raise TransformError(f"sample {sample} requires the canonical 153-column atom features")
-    if not isinstance(edge_index, Tensor) or edge_index.ndim != 2 or edge_index.shape[0] != 2 or edge_index.dtype != torch.long:
+    if (
+        not isinstance(atomic_number, Tensor)
+        or atomic_number.ndim != 1
+        or atomic_number.numel() < 1
+        or atomic_number.dtype != torch.long
+    ):
+        raise TransformError(
+            f"sample {sample} atomic_number must be a non-empty long vector"
+        )
+    if (
+        not isinstance(pos, Tensor)
+        or pos.shape != (atomic_number.shape[0], 3)
+        or pos.dtype != torch.float32
+        or not bool(torch.isfinite(pos).all())
+    ):
+        raise TransformError(
+            f"sample {sample} pos must have shape [N, 3] and finite float32 values"
+        )
+    if (
+        not isinstance(x, Tensor)
+        or x.ndim != 2
+        or x.shape[0] != atomic_number.shape[0]
+        or x.dtype != torch.float32
+        or x.shape[1] < 153
+    ):
+        raise TransformError(
+            f"sample {sample} requires the canonical 153-column atom features"
+        )
+    if (
+        not isinstance(edge_index, Tensor)
+        or edge_index.ndim != 2
+        or edge_index.shape[0] != 2
+        or edge_index.dtype != torch.long
+    ):
         raise TransformError(f"sample {sample} edge_index must have shape [2, E]")
-    if not isinstance(edge_attr, Tensor) or edge_attr.shape != (edge_index.shape[1], 14) or edge_attr.dtype != torch.float32:
-        raise TransformError(f"sample {sample} requires canonical 14-column bond features")
-    if any(value.device != atomic_number.device for value in (pos, x, edge_index, edge_attr)):
+    if (
+        not isinstance(edge_attr, Tensor)
+        or edge_attr.shape != (edge_index.shape[1], 14)
+        or edge_attr.dtype != torch.float32
+    ):
+        raise TransformError(
+            f"sample {sample} requires canonical 14-column bond features"
+        )
+    if any(
+        value.device != atomic_number.device
+        for value in (pos, x, edge_index, edge_attr)
+    ):
         raise TransformError(f"sample {sample} GEM tensors must share one device")
 
 
@@ -103,7 +224,9 @@ def _atom_attributes(x: Tensor, atomic_number: Tensor) -> Tensor:
     # Canonical formal-charge values are [-2, -1, 0, 1, 2, unknown], while
     # legacy CompoundKit starts at -5.  Preserve the source table index.
     formal_source = torch.where(formal < 5, formal + 3, torch.full_like(formal, 16))
-    hybrid_source = torch.tensor((1, 2, 3, 5, 4, 6, 7, 7), dtype=torch.long, device=x.device)
+    hybrid_source = torch.tensor(
+        (1, 2, 3, 5, 4, 6, 7, 7), dtype=torch.long, device=x.device
+    )
     hybrid = hybrid_source[hybrid]
     chiral = chiral.clamp_max(3)
     atom = torch.stack(
@@ -127,7 +250,9 @@ def _atom_attributes(x: Tensor, atomic_number: Tensor) -> Tensor:
 
 def _bond_attributes(edge_attr: Tensor) -> Tensor:
     bond_type = _argmax_block(edge_attr, 0, 5)
-    source_type = torch.tensor((1, 2, 3, 12, 21), dtype=torch.long, device=edge_attr.device)
+    source_type = torch.tensor(
+        (1, 2, 3, 12, 21), dtype=torch.long, device=edge_attr.device
+    )
     bond_type = source_type[bond_type] + 1
     bond_dir = torch.ones_like(bond_type)
     in_ring = edge_attr[:, 6].round().clamp(0, 1).to(torch.long) + 1
@@ -157,7 +282,9 @@ def _bond_angle_graph(edge_index: Tensor, pos: Tensor) -> tuple[Tensor, Tensor]:
             if float(first_norm) == 0.0 or float(second_norm) == 0.0:
                 angles.append(pos.new_zeros(()))
             else:
-                cosine = (first / (first_norm + 1.0e-5) * second / (second_norm + 1.0e-5)).sum()
+                cosine = (
+                    first / (first_norm + 1.0e-5) * second / (second_norm + 1.0e-5)
+                ).sum()
                 angles.append(torch.arccos(cosine.clamp(-1.0, 1.0)))
     if not line_sources:
         return (
@@ -165,7 +292,9 @@ def _bond_angle_graph(edge_index: Tensor, pos: Tensor) -> tuple[Tensor, Tensor]:
             pos.new_empty((0,), dtype=torch.float32),
         )
     return (
-        torch.tensor((line_sources, line_targets), dtype=torch.long, device=edge_index.device),
+        torch.tensor(
+            (line_sources, line_targets), dtype=torch.long, device=edge_index.device
+        ),
         torch.stack(angles).to(torch.float32),
     )
 

@@ -9,11 +9,18 @@ molgnn list-models
 molgnn list-families
 molgnn list-models --families transformer --format json
 molgnn describe-model --model dimenet --format json
+molgnn describe-model --model dimenet --profile dimenet_tf2_qm9_v1 --format json
 ```
 
 Use the exact model name in YAML. The registry currently contains 49 built-in
 models. The default benchmark leaves out `gcn_baseline`, so it selects 48.
 An explicit `models: [gcn_baseline]` can still run the baseline.
+
+Read `method.available_profiles` in the JSON output. Select an explicit
+profile for the intended dataset or task and inspect its `preset`, required
+fields, input geometry, target execution and source evidence. Compare the
+result with `tune --dry-run` after applying your YAML overrides.
+See [source presets](configuration.md#source-presets).
 
 The four model label fields describe how a model works:
 

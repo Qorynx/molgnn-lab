@@ -27,7 +27,7 @@ def add_graphmvp_inputs(data: MolecularData) -> MolecularData:
         raise TransformError("GraphMVP transform requires MolecularData")
     transformed = data.clone()
     try:
-        # The simple profile is the exact atom/bond contract used by the
+        # The simple profile matches the atom/bond contract from the
         # classification source.  Reusing the proven stereo alignment keeps
         # explicit-H QM9 graphs safe while exposing GraphMVP-owned names.
         transformed = add_molebert_inputs(transformed)

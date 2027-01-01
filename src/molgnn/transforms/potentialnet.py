@@ -15,7 +15,6 @@ from ..data import MolecularData
 from ..featurizer import BOND_TYPE_VOCAB, CANONICAL_FEATURE_SCHEMA_V1
 from .base import TransformError
 
-
 POTENTIALNET_BOND_EDGE_TYPE_COUNT = 5
 POTENTIALNET_DISTANCE_BINS = (1.5, 2.5, 3.5, 4.5)
 POTENTIALNET_MAX_SPATIAL_NEIGHBORS = 4
@@ -25,7 +24,9 @@ POTENTIALNET_STAGE2_EDGE_TYPE_COUNT = (
 POTENTIALNET_USE_SPATIAL_FIELD = "potentialnet_use_spatial"
 
 
-def add_potentialnet_inputs(data: MolecularData) -> MolecularData:
+def add_potentialnet_inputs(
+    data: MolecularData, *, dgl_reference: bool = False
+) -> MolecularData:
     """Attach the 2D/3D PotentialNet view to one unbatched graph sample.
 
     Canonical 14-wide bond features and the five-channel DGL-LifeSci complex
@@ -66,8 +67,25 @@ def add_potentialnet_inputs(data: MolecularData) -> MolecularData:
         )
 
     ligand_mask = _ligand_mask(data, node_count, x.device, sample=sample)
-    bond_edge_index, bond_edge_type = _expand_active_relations(edge_index, relations)
     pos = getattr(data, "pos", None)
+    if dgl_reference:
+        if (
+            x.size(1) != 44
+            or edge_attr.size(1) != 5
+            or ligand_mask.all()
+            or pos is None
+        ):
+            raise TransformError(
+                "DGL PotentialNet requires a 44/5 ligand-pocket complex with coordinates"
+            )
+        if torch.any(ligand_mask[edge_index[0]] != ligand_mask[edge_index[1]]):
+            raise TransformError("Ligand and protein must be separate covalent graphs")
+        bond_edge_index = edge_index
+        bond_edge_type = relations.long()
+    else:
+        bond_edge_index, bond_edge_type = _expand_active_relations(
+            edge_index, relations
+        )
     if pos is None:
         stage2_edge_index = torch.empty((2, 0), dtype=torch.long, device=x.device)
         stage2_edge_type = torch.empty((0,), dtype=torch.long, device=x.device)
@@ -76,15 +94,22 @@ def add_potentialnet_inputs(data: MolecularData) -> MolecularData:
         if not isinstance(pos, Tensor):
             raise TransformError(f"sample {sample} pos must be a torch.Tensor")
         _validate_pos(pos, node_count, x.device, sample=sample)
-        spatial_edge_index, spatial_edge_type = _spatial_edges(pos)
+        spatial_edges = _dgl_spatial_edges if dgl_reference else _spatial_edges
+        spatial_edge_index, spatial_edge_type = spatial_edges(pos)
         stage2_edge_index = torch.cat((spatial_edge_index, bond_edge_index), dim=1)
-        stage2_edge_type = torch.cat(
-            (
-                spatial_edge_type,
-                bond_edge_type + len(POTENTIALNET_DISTANCE_BINS),
-            ),
-            dim=0,
-        )
+        if dgl_reference:
+            distance_channels = torch.nn.functional.one_hot(
+                spatial_edge_type, POTENTIALNET_STAGE2_EDGE_TYPE_COUNT
+            )
+            bond_channels = torch.nn.functional.pad(
+                bond_edge_type, (len(POTENTIALNET_DISTANCE_BINS), 0)
+            )
+            stage2_edge_type = torch.cat((distance_channels, bond_channels), dim=0)
+        else:
+            stage2_edge_type = torch.cat(
+                (spatial_edge_type, bond_edge_type + len(POTENTIALNET_DISTANCE_BINS)),
+                dim=0,
+            )
         use_spatial = True
 
     transformed = data.clone()
@@ -195,6 +220,31 @@ def _expand_active_relations(
     edge_rows = active[:, 0]
     relation_types = active[:, 1].to(dtype=torch.long)
     return edge_index[:, edge_rows].contiguous(), relation_types.contiguous()
+
+
+def _dgl_spatial_edges(pos: Tensor) -> tuple[Tensor, Tensor]:
+    import numpy as np
+    from sklearn.neighbors import NearestNeighbors
+
+    coordinates = pos.detach().cpu().numpy()
+    search = NearestNeighbors(radius=POTENTIALNET_DISTANCE_BINS[-1], p=2).fit(
+        coordinates
+    )
+    distances, neighbors = search.radius_neighbors(coordinates)
+    sources, targets, lengths = [], [], []
+    for target, (distance, source) in enumerate(zip(distances, neighbors, strict=True)):
+        keep = np.flatnonzero(source != target)
+        if len(keep) > POTENTIALNET_MAX_SPATIAL_NEIGHBORS:
+            order = np.argsort(distance[keep], kind="stable")
+            keep = keep[order[:POTENTIALNET_MAX_SPATIAL_NEIGHBORS]]
+        sources.extend(source[keep].tolist())
+        targets.extend([target] * len(keep))
+        lengths.extend(distance[keep].tolist())
+    relation = np.digitize(lengths, POTENTIALNET_DISTANCE_BINS, right=True)
+    return (
+        torch.tensor([sources, targets], dtype=torch.long, device=pos.device),
+        torch.as_tensor(relation, dtype=torch.long, device=pos.device),
+    )
 
 
 def _spatial_edges(pos: Tensor) -> tuple[Tensor, Tensor]:

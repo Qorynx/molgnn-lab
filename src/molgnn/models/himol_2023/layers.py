@@ -59,6 +59,8 @@ class HiMolGINConv(nn.Module):
 class HiMolEncoder(nn.Module):
     """Atom/motif/graph-node GIN encoder used by pretraining and fine-tuning."""
 
+    activation = staticmethod(F.relu)
+
     def __init__(
         self,
         num_layer: int = 5,
@@ -104,7 +106,7 @@ class HiMolEncoder(nn.Module):
             hidden = convolution(history[-1], edge_index, edge_attr)
             hidden = self.batch_norms[layer](hidden)
             if layer != self.num_layer - 1:
-                hidden = F.relu(hidden)
+                hidden = self.activation(hidden)
             hidden = F.dropout(hidden, self.drop_ratio, training=self.training)
             history.append(hidden)
         if self.JK == "last":

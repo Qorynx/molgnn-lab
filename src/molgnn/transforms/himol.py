@@ -18,6 +18,7 @@ from torch import Tensor
 
 from ..data import MolecularData
 from .base import TransformError
+from .source_brics import source_brics_cliques
 
 ATOM_TYPE_COUNT = 121
 DEGREE_COUNT = 11
@@ -126,7 +127,69 @@ def decompose_himol_motifs(mol: Chem.Mol) -> tuple[tuple[int, ...], ...]:
     return tuple(sorted(set(motifs), key=lambda motif: (motif[0], len(motif), motif)))
 
 
+def _source_motifs(mol: Chem.Mol, *, pretraining: bool) -> list[list[int]]:
+    """Preserve BRICS endpoint order and each entry point's multi-ring policy."""
+    num_atoms = mol.GetNumAtoms()
+    if num_atoms == 1:
+        return [[0]]
+    cliques, _ = source_brics_cliques(mol)
+    rings = [list(ring) for ring in Chem.GetSymmSSSR(mol)]
+    for index, group in enumerate(cliques.copy()):
+        contained = [ring for ring in rings if set(ring).issubset(group)]
+        if len(contained) < 2:
+            continue
+        cliques.extend(contained)
+        cliques[index] = []
+        if pretraining:
+            residual = group
+            for ring in contained:
+                residual = list(set(residual) - set(ring))
+            cliques[index] = residual
+    return [group for group in cliques if group]
+
+
+def _directed_hierarchy(num_atoms, motifs, graph_node):
+    edges = [
+        (atom, motif_node)
+        for motif_node, motif in enumerate(motifs, num_atoms)
+        for atom in motif
+    ]
+    attributes = [(ATOM_MOTIF_EDGE_ID, 0)] * len(edges)
+    parents = range(num_atoms, graph_node) if motifs else range(num_atoms)
+    edges.extend((node, graph_node) for node in parents)
+    attributes.extend([(MOTIF_GRAPH_EDGE_ID, 0)] * len(parents))
+    return edges, attributes
+
+
+def _bidirectional_hierarchy(num_atoms, motifs, graph_node):
+    hierarchy_edges: list[tuple[int, int]] = []
+    hierarchy_attrs: list[tuple[int, int]] = []
+    if motifs:
+        for motif_offset, motif in enumerate(motifs):
+            motif_node = num_atoms + motif_offset
+            for atom in motif:
+                hierarchy_edges.extend(((atom, motif_node), (motif_node, atom)))
+                hierarchy_attrs.extend(((ATOM_MOTIF_EDGE_ID, 0),) * 2)
+            hierarchy_edges.extend(((motif_node, graph_node), (graph_node, motif_node)))
+            hierarchy_attrs.extend(((MOTIF_GRAPH_EDGE_ID, 0),) * 2)
+    else:
+        for atom in range(num_atoms):
+            hierarchy_edges.extend(((atom, graph_node), (graph_node, atom)))
+            hierarchy_attrs.extend(((MOTIF_GRAPH_EDGE_ID, 0),) * 2)
+    return hierarchy_edges, hierarchy_attrs
+
+
+def add_himol_directed(data: MolecularData, *, pretraining: bool = False) -> HiMolData:
+    """Build the one-way author graph used by the two GIN training stages."""
+    return _hierarchy(data, directed=True, pretraining=pretraining)
+
+
 def add_himol_inputs(data: MolecularData) -> HiMolData:
+    """Keep the bidirectional paper variant available to existing benchmarks."""
+    return _hierarchy(data, directed=False, pretraining=False)
+
+
+def _hierarchy(data: MolecularData, *, directed: bool, pretraining: bool) -> HiMolData:
     """Attach HiMol's augmented hierarchy and pretraining targets."""
 
     sample = _sample_name(data)
@@ -172,30 +235,24 @@ def add_himol_inputs(data: MolecularData) -> HiMolData:
         physical_bonds.append((source, target))
         physical_bond_types.append(bond_type)
 
-    motifs = decompose_himol_motifs(mol)
+    motifs = (
+        _source_motifs(mol, pretraining=pretraining)
+        if directed
+        else decompose_himol_motifs(mol)
+    )
     num_atoms = len(atom_rows)
     num_motifs = len(motifs)
     graph_node = num_atoms + num_motifs
     node_rows = atom_rows + [[MOTIF_TOKEN_ID, 0]] * num_motifs + [[GRAPH_TOKEN_ID, 0]]
 
-    hierarchy_edges: list[tuple[int, int]] = []
-    hierarchy_attrs: list[tuple[int, int]] = []
-    if motifs:
-        for motif_offset, motif in enumerate(motifs):
-            motif_node = num_atoms + motif_offset
-            for atom in motif:
-                hierarchy_edges.extend(((atom, motif_node), (motif_node, atom)))
-                hierarchy_attrs.extend(((ATOM_MOTIF_EDGE_ID, 0),) * 2)
-            hierarchy_edges.extend(((motif_node, graph_node), (graph_node, motif_node)))
-            hierarchy_attrs.extend(((MOTIF_GRAPH_EDGE_ID, 0),) * 2)
-    else:
-        for atom in range(num_atoms):
-            hierarchy_edges.extend(((atom, graph_node), (graph_node, atom)))
-            hierarchy_attrs.extend(((MOTIF_GRAPH_EDGE_ID, 0),) * 2)
+    build_edges = _directed_hierarchy if directed else _bidirectional_hierarchy
+    hierarchy_edges, hierarchy_attrs = build_edges(num_atoms, motifs, graph_node)
 
     all_edges = chemical_edges + hierarchy_edges
     all_attrs = chemical_attrs + hierarchy_attrs
     transformed = HiMolData(**data.clone()._store)
+    if directed:
+        transformed.himol_pretraining = torch.tensor([pretraining])
     transformed.himol_node_attr = torch.tensor(node_rows, dtype=torch.long)
     transformed.himol_edge_index = _edge_tensor(all_edges)
     transformed.himol_edge_attr = _row_tensor(all_attrs, width=2)

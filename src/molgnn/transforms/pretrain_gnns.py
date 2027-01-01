@@ -84,9 +84,7 @@ def atom_attrs_from_mol(mol: Chem.Mol) -> Tensor:
     return torch.tensor(columns, dtype=torch.long)
 
 
-def bond_attrs_from_mol(
-    mol: Chem.Mol, edge_index: Tensor | None = None
-) -> Tensor:
+def bond_attrs_from_mol(mol: Chem.Mol, edge_index: Tensor | None = None) -> Tensor:
     """Official two-column bond ids (type, direction).
 
     When ``edge_index`` is supplied, rows are emitted in *that exact order*.
@@ -134,11 +132,13 @@ def bond_attrs_from_mol(
     return torch.tensor(rows, dtype=torch.long)
 
 
-def _aligned_smiles_attrs(data: MolecularData, smiles: str) -> tuple[Tensor, Tensor] | None:
+def _aligned_smiles_attrs(
+    data: MolecularData, smiles: str
+) -> tuple[Tensor, Tensor] | None:
     """RDKit-derived attrs when they provably match the sample atom order."""
 
     expected = int(data.x.shape[0])
-    mol = parse_aligned_mol(smiles, expected)
+    mol = parse_aligned_mol(smiles, expected, data=data)
     if mol is None or mol.GetNumAtoms() != expected:
         return None
     atom_attrs = atom_attrs_from_mol(mol)
@@ -227,7 +227,9 @@ def add_pretrain_gnns_inputs(data: MolecularData) -> MolecularData:
     num_atoms = int(transformed.x.shape[0])
     num_edges = int(transformed.edge_index.shape[1])
     if atom_attrs.shape != (num_atoms, 2) or bond_attrs.shape != (num_edges, 2):
-        raise TransformError("Pretrain-GNNs attribute shapes do not align with the graph")
+        raise TransformError(
+            "Pretrain-GNNs attribute shapes do not align with the graph"
+        )
     transformed.pretrain_gnns_atom_attr = atom_attrs.contiguous()
     transformed.pretrain_gnns_bond_attr = bond_attrs.contiguous()
     return transformed

@@ -10,7 +10,9 @@ readme = "README.md"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "astartes>=1.3,<2",
+    "filelock>=3.12,<4",
     "numpy>=2,<3",
+    "networkx>=3,<4",
     "pandas>=2.2,<4",
     "pyyaml>=6,<7",
     "rdkit>=2026.3,<2027",
@@ -24,6 +26,7 @@ Repository = "https://github.com/biochem-data-sci/gnn-models-benchmarks"
 Issues = "https://github.com/biochem-data-sci/gnn-models-benchmarks/issues"
 
 [project.optional-dependencies]
+grover = ["scipy>=1.14,<2"]
 # DimeNet constructs the fixed spherical-Bessel roots at model construction
 # time.  Keeping SciPy optional preserves the lean import/runtime path for
 # the existing 2D architectures.

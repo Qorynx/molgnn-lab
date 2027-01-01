@@ -1,22 +1,4 @@
-"""Shared-coordinate validation for the EGNN architecture.
-
-EGNN's positional message term (paper Eq. 4) consumes pairwise squared
-distances between atom coordinates, so every input graph must carry a
-``[N, 3]`` float32 coordinate tensor. The shared geometry provider supplies
-that tensor; this model transform only validates EGNN's runtime contract.
-
-.. warning::
-
-   ETKDG geometry used for SMILES-only benchmarks is **not** what the paper
-   does: EGNN's authors trained and evaluated on QM9, whose ``data.pos`` ships
-   with DFT-optimised geometries
-   (B3LYP/6-31G(2df,p)).  An MMFF-relaxed conformer is a much weaker
-   proxy for a low-energy 3-D structure and will materially depress the
-   model's performance on 2-D-only benchmarks (BACE, BBBP, …).  For a
-   faithful evaluation, swap to a dataset that ships with real 3-D
-   coordinates (QM9, MD17, GEOM-DRUGS, …) and replace this transform with
-   one that reads the precomputed conformers from disk.
-"""
+"""Validate shared coordinates and derive EGNN's property graph from atomic numbers."""
 
 from __future__ import annotations
 
@@ -71,6 +53,28 @@ def add_egnn_inputs(data: MolecularData) -> MolecularData:
     transformed = data.clone()
     transformed.pos = pos
     return transformed
+
+
+def add_egnn_qm9_inputs(data: MolecularData) -> MolecularData:
+    """Drop padding and diagonal pairs exactly as in the source edge mask."""
+    graph = add_egnn_inputs(data)
+    numbers = getattr(graph, "atomic_number", None)
+    if (
+        not isinstance(numbers, Tensor)
+        or numbers.shape != (graph.pos.size(0),)
+        or numbers.dtype != torch.long
+    ):
+        raise TransformError("EGNN needs one atomic number per coordinate")
+    elements = numbers.new_tensor([1, 6, 7, 8, 9])
+    categories = numbers[:, None] == elements[None, :]
+    if not categories.any(dim=1).all():
+        raise TransformError("EGNN QM9 supports only H, C, N, O and F")
+    powers = torch.arange(3, dtype=graph.pos.dtype, device=numbers.device)
+    charge = (numbers[:, None] / elements[-1]).pow(powers)
+    graph.egnn_features = (categories[:, :, None] * charge[:, None, :]).flatten(1)
+    nodes = torch.arange(numbers.numel(), device=numbers.device)
+    graph.egnn_edge_index = (nodes[:, None] != nodes[None, :]).nonzero().T.contiguous()
+    return graph
 
 
 def _sample_id(data: MolecularData) -> int | str:

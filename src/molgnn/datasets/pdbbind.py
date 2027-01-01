@@ -27,7 +27,7 @@ from torch.utils.data import Dataset
 from ..data import MolecularData, validate_molecular_data
 from ..dataset import DatasetError, TaskType
 from ..featurizer import FeatureSchema
-
+from ..provenance import file_hash
 
 _DGL_ATOM_TYPES = (
     "H",
@@ -117,7 +117,9 @@ class PDBBindComplexDataset(Dataset[MolecularData]):
     ) -> None:
         self.path = Path(manifest_path).expanduser().resolve()
         self.ligand_path_column = _column_name(ligand_path_column, "ligand_path_column")
-        self.protein_path_column = _column_name(protein_path_column, "protein_path_column")
+        self.protein_path_column = _column_name(
+            protein_path_column, "protein_path_column"
+        )
         self.target_names = _target_columns(target_columns)
         self.task_type = _task_type(task_type)
         self.id_column = _optional_column_name(id_column, "id_column")
@@ -140,6 +142,7 @@ class PDBBindComplexDataset(Dataset[MolecularData]):
         smiles_values: list[str] = []
         split_labels: list[str | None] = []
         complex_ids: list[str] = []
+        pocket_hashes: dict[Path, str] = {}
         structural_files: set[Path] = {self.path}
         skipped = 0
 
@@ -170,9 +173,7 @@ class PDBBindComplexDataset(Dataset[MolecularData]):
                     strip_hydrogens=self.strip_hydrogens,
                 )
             except Exception as exc:
-                message = (
-                    f"Invalid complex at source row {source_row_id} in '{self.path}': {exc}"
-                )
+                message = f"Invalid complex at source row {source_row_id} in '{self.path}': {exc}"
                 if self.invalid_complex == "error":
                     raise PDBBindDatasetError(message) from exc
                 skipped += 1
@@ -188,6 +189,9 @@ class PDBBindComplexDataset(Dataset[MolecularData]):
                 raise PDBBindDatasetError(
                     f"Invalid constructed complex at source row {source_row_id}: {exc}"
                 ) from exc
+            if protein_path not in pocket_hashes:
+                pocket_hashes[protein_path] = file_hash(protein_path)
+            data.pocket_sha256 = pocket_hashes[protein_path]
             samples.append(data)
             sample_ids.append(source_row_id)
             smiles_values.append(ligand_smiles)
@@ -267,7 +271,9 @@ def fingerprint_files(paths: Iterable[Path]) -> str:
     resolved = sorted({Path(path).expanduser().resolve() for path in paths})
     for path in resolved:
         if not path.is_file():
-            raise PDBBindDatasetError(f"Referenced structural file is missing: '{path}'")
+            raise PDBBindDatasetError(
+                f"Referenced structural file is missing: '{path}'"
+            )
         digest.update(str(path).encode("utf-8"))
         with path.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -288,8 +294,15 @@ def _read_manifest(
         raise PDBBindDatasetError(f"Complex manifest is not a file: '{path}'")
     try:
         dataframe = pd.read_csv(path)
-    except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as exc:
-        raise PDBBindDatasetError(f"Cannot read complex manifest '{path}': {exc}") from exc
+    except (
+        OSError,
+        pd.errors.EmptyDataError,
+        pd.errors.ParserError,
+        UnicodeDecodeError,
+    ) as exc:
+        raise PDBBindDatasetError(
+            f"Cannot read complex manifest '{path}': {exc}"
+        ) from exc
     required = {ligand_path_column, protein_path_column, *target_columns}
     if id_column is not None:
         required.add(id_column)
@@ -298,7 +311,9 @@ def _read_manifest(
     missing = sorted(required - set(dataframe.columns))
     if missing:
         names = ", ".join(missing)
-        raise PDBBindDatasetError(f"Missing required manifest column(s) in '{path}': {names}")
+        raise PDBBindDatasetError(
+            f"Missing required manifest column(s) in '{path}': {names}"
+        )
     return dataframe
 
 
@@ -353,7 +368,9 @@ def _complex_data(
         raise PDBBindDatasetError("protein/pocket has no retained atoms")
 
     ligand_x, ligand_pos, ligand_atomic_number = _node_tensors(ligand, ligand_indices)
-    protein_x, protein_pos, protein_atomic_number = _node_tensors(protein, protein_indices)
+    protein_x, protein_pos, protein_atomic_number = _node_tensors(
+        protein, protein_indices
+    )
     ligand_edge_index, ligand_edge_attr = _bond_tensors(ligand, ligand_indices, 0)
     protein_edge_index, protein_edge_attr = _bond_tensors(
         protein, protein_indices, len(ligand_indices)
@@ -417,7 +434,9 @@ def _node_tensors(
 def _bond_tensors(
     molecule: Chem.Mol, indices: Sequence[int], offset: int
 ) -> tuple[Tensor, Tensor]:
-    retained = {atom_index: position + offset for position, atom_index in enumerate(indices)}
+    retained = {
+        atom_index: position + offset for position, atom_index in enumerate(indices)
+    }
     pairs: list[tuple[int, int]] = []
     features: list[Tensor] = []
     for bond in molecule.GetBonds():
@@ -559,7 +578,9 @@ def _target_columns(value: Sequence[str]) -> tuple[str, ...]:
 
 def _task_type(value: str) -> TaskType:
     if value not in {"regression", "binary_classification"}:
-        raise PDBBindDatasetError("task_type must be regression or binary_classification")
+        raise PDBBindDatasetError(
+            "task_type must be regression or binary_classification"
+        )
     return cast(TaskType, value)
 
 
@@ -575,9 +596,9 @@ def _missing(value: object) -> bool:
 
 
 __all__ = [
+    "POTENTIALNET_DGL_LIFESCI_FEATURE_SCHEMA_V1",
     "PDBBindComplexDataset",
     "PDBBindDatasetError",
     "PDBBindDatasetSummary",
-    "POTENTIALNET_DGL_LIFESCI_FEATURE_SCHEMA_V1",
     "fingerprint_files",
 ]

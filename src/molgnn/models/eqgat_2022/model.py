@@ -30,6 +30,7 @@ class EQGAT(BaseMolecularModel):
     O(3)-equivariant/reflection-invariant architecture.
     """
 
+    atom3d = False
     required_batch_fields = (
         "atomic_number",
         "pos",
@@ -77,7 +78,14 @@ class EQGAT(BaseMolecularModel):
         self.cutoff = EQGAT_CUTOFF
         self.max_neighbors = EQGAT_MAX_NEIGHBORS
 
-        self.atom_embedding = nn.Embedding(max_atomic_number + 1, scalar_dim)
+        if self.atom3d:
+            # experiments/utils.py maps every other element (including Br and I) to index 8.
+            types = torch.full((max_atomic_number + 1,), 8, dtype=torch.long)
+            types[[1, 6, 7, 8, 9, 16, 17, 15]] = torch.arange(8)
+            self.register_buffer("element_ids", types)
+        self.atom_embedding = nn.Embedding(
+            9 if self.atom3d else max_atomic_number + 1, scalar_dim
+        )
         self.convs = nn.ModuleList(
             EQGATConv(
                 scalar_dim,
@@ -108,7 +116,9 @@ class EQGAT(BaseMolecularModel):
     def forward(self, batch: Batch) -> Tensor:
         """Return graph-level raw predictions with shape ``[B, num_targets]``."""
 
-        atomic_number, pos, edge_index, graph_batch, num_graphs = self._validate_batch(batch)
+        atomic_number, pos, edge_index, graph_batch, num_graphs = self._validate_batch(
+            batch
+        )
         scalar, vector = self._encode(atomic_number, pos, edge_index)
         scalar, _ = self.scalarization(scalar, vector)
         graph_features = scatter(
@@ -130,7 +140,13 @@ class EQGAT(BaseMolecularModel):
 
         source, target = edge_index
         displacement = pos[source] - pos[target]
-        distances = torch.linalg.vector_norm(displacement, dim=-1)
+        if self.atom3d:
+            # LBA stores distances during preprocessing. Only directions are differentiated.
+            delta = pos[source].detach().double() - pos[target].detach().double()
+            distances = delta.square().sum(-1).sqrt().float()
+            atomic_number = self.element_ids[atomic_number]
+        else:
+            distances = torch.linalg.vector_norm(displacement, dim=-1)
         directions = functional.normalize(displacement, dim=-1, eps=EQGAT_EPS)
         scalar = self.atom_embedding(atomic_number)
         vector = torch.zeros(
@@ -145,9 +161,13 @@ class EQGAT(BaseMolecularModel):
     def _validate_batch(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        values = tuple(getattr(batch, field, None) for field in self.required_batch_fields)
+        values = tuple(
+            getattr(batch, field, None) for field in self.required_batch_fields
+        )
         if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(self.required_batch_fields)} tensors")
+            raise ValueError(
+                f"batch must provide {', '.join(self.required_batch_fields)} tensors"
+            )
         atomic_number, pos, edge_index, graph_batch = values
         assert isinstance(atomic_number, Tensor)
         assert isinstance(pos, Tensor)
@@ -199,9 +219,14 @@ class EQGAT(BaseMolecularModel):
             raise ValueError(
                 "batch.eqgat_edge_index exceeds EQGAT's maximum incoming-neighbor cap"
             )
-        distances = torch.linalg.vector_norm(pos[source] - pos[target], dim=-1)
+        coordinates = pos.double() if self.atom3d else pos
+        distances = torch.linalg.vector_norm(
+            coordinates[source] - coordinates[target], dim=-1
+        )
         if bool((distances >= self.cutoff).any()):
-            raise ValueError("batch.eqgat_edge_index contains an edge outside the fixed cutoff")
+            raise ValueError(
+                "batch.eqgat_edge_index contains an edge outside the fixed cutoff"
+            )
 
 
 def _positive_int(value: int, field: str) -> None:

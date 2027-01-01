@@ -6,11 +6,14 @@ import copy
 import inspect
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, TypeVar
 
 from torch import Tensor, nn
 
+from .method_profiles import MethodProfile, profile_value
+from .provenance import file_hash
 from .taxonomy import MODEL_FAMILIES, ModelTaxonomy
 
 
@@ -57,6 +60,9 @@ class ModelSpec:
     benchmark_enabled: bool = True
     benchmark_order: int = 0
     taxonomy: ModelTaxonomy | None = None
+    profiles: tuple[MethodProfile, ...] = ()
+    selected_profile: MethodProfile | None = None
+    batch_dependent: bool = False
 
 
 _REGISTRY: dict[str, ModelSpec] = {}
@@ -80,6 +86,8 @@ def register_model(
     benchmark_enabled: bool = True,
     benchmark_order: int = 0,
     taxonomy: ModelTaxonomy | None = None,
+    profiles: Sequence[MethodProfile] = (),
+    batch_dependent: bool = False,
 ) -> Callable[[_T], _T]:
     """Return a decorator registering one architecture under ``name``."""
     clean_name = _validate_name(name)
@@ -127,6 +135,9 @@ def register_model(
     defaults = _validated_parameter_mapping(
         default_parameters or {}, field="default_parameters"
     )
+    profile_values = tuple(profiles)
+    if len({profile.name for profile in profile_values}) != len(profile_values):
+        raise RegistryError("profile names must be unique within a model")
     managed_defaults = sorted(set(defaults) & _CONTEXT_PARAMETER_NAMES)
     if managed_defaults:
         names = ", ".join(managed_defaults)
@@ -157,6 +168,8 @@ def register_model(
             benchmark_enabled=benchmark_enabled,
             benchmark_order=benchmark_order,
             taxonomy=taxonomy,
+            profiles=profile_values,
+            batch_dependent=batch_dependent,
         )
         resolve_model_parameters(spec, {}, BuildContext(1, 1, 1))
         _REGISTRY[clean_name] = spec
@@ -181,7 +194,9 @@ def benchmark_models() -> tuple[ModelSpec, ...]:
 
 
 def resolve_benchmark_models(
-    names: Sequence[str] | None, *, families: Sequence[str] | None = None,
+    names: Sequence[str] | None,
+    *,
+    families: Sequence[str] | None = None,
 ) -> tuple[ModelSpec, ...]:
     """Union families, intersect with names; never fall back on an empty match."""
     if names is None:
@@ -204,10 +219,16 @@ def resolve_benchmark_models(
         raise RegistryError("family selection must be non-empty without duplicates")
     unknown = set(selected) - set(MODEL_FAMILIES)
     if unknown:
-        raise RegistryError(f"unknown model family: {', '.join(sorted(unknown))}. "
-                            f"Available families: {', '.join(MODEL_FAMILIES)}")
-    matches = tuple(spec for spec in specs if spec.taxonomy is not None
-                    and set(selected).intersection(spec.taxonomy.families))
+        raise RegistryError(
+            f"unknown model family: {', '.join(sorted(unknown))}. "
+            f"Available families: {', '.join(MODEL_FAMILIES)}"
+        )
+    matches = tuple(
+        spec
+        for spec in specs
+        if spec.taxonomy is not None
+        and set(selected).intersection(spec.taxonomy.families)
+    )
     if not matches:
         raise RegistryError("no models match the requested family selection")
     return matches
@@ -225,13 +246,63 @@ def get_model_spec(name: str) -> ModelSpec:
         ) from exc
 
 
+def resolve_initialization(
+    spec: ModelSpec, parameters: Mapping[str, object]
+) -> dict[str, object]:
+    """Resolve model-owned named variants and pin the actual bytes used to initialize a run."""
+    resolver = getattr(spec.factory, "resolve_pretrained_checkpoint", None)
+    checkpoint = (
+        resolver(parameters)
+        if resolver is not None
+        else parameters.get("pretrained_checkpoint")
+    )
+    mode = parameters.get("initialization")
+    if mode is not None and mode not in {"pretrained", "scratch"}:
+        raise RegistryError(f"Unknown initialization regime for {spec.name}: {mode}")
+    if mode == "pretrained" and checkpoint is None:
+        raise RegistryError(
+            f"{spec.name} with initialization=pretrained requires pretrained_checkpoint"
+        )
+    if mode == "scratch" and checkpoint is not None:
+        raise RegistryError(
+            f"{spec.name} with initialization=scratch cannot load pretrained_checkpoint"
+        )
+    if checkpoint is None:
+        return {
+            "regime": "scratch",
+            "pretrained_weights_verified": False,
+        }
+    path = Path(str(checkpoint)).expanduser().resolve()
+    if not path.is_file():
+        raise RegistryError(f"Initialization checkpoint does not exist: {path}")
+    digest = file_hash(path)
+    profile = spec.selected_profile
+    pins = {} if profile is None else profile.checkpoint_hashes
+    identifiers = [
+        name for name, expected in pins.items() if expected.lower() == digest
+    ]
+    if pins and not identifiers:
+        raise RegistryError(
+            f"Checkpoint differs from the pinned official artifact for {spec.name}"
+        )
+    return {
+        "regime": "pretrained",
+        "requested_checkpoint": str(path),
+        "requested_checkpoint_sha256": digest,
+        "pretrained_weights_verified": bool(identifiers),
+        "artifact_ids": identifiers,
+    }
+
+
 def build_model(
-    name: str,
+    name: str | ModelSpec,
     parameters: Mapping[str, object] | None,
     context: BuildContext,
+    *,
+    restoring: bool = False,
 ) -> nn.Module:
     """Instantiate one registered model with validated parameters and context."""
-    spec = get_model_spec(name)
+    spec = name if isinstance(name, ModelSpec) else get_model_spec(name)
     resolved = resolve_model_parameters(spec, parameters or {}, context)
     accepted, _ = _accepted_factory_parameters(spec.factory)
     context_values = {
@@ -241,6 +312,14 @@ def build_model(
         "feature_schema_version": context.feature_schema_version,
     }
     kwargs: dict[str, object] = dict(resolved)
+    if restoring:
+        # Full training checkpoints include both the encoder and task head.
+        kwargs.pop("pretrained_checkpoint", None)
+        kwargs.pop("pretrained_variant", None)
+        if "initialization" in kwargs and kwargs["initialization"] == "pretrained":
+            kwargs["initialization"] = "scratch"
+    elif spec.selected_profile is not None and spec.selected_profile.checkpoint_hashes:
+        resolve_initialization(spec, kwargs)
     for key, value in context_values.items():
         if key in accepted:
             kwargs[key] = value
@@ -277,6 +356,15 @@ def resolve_model_parameters(
 
     accepted, accepts_kwargs = _accepted_factory_parameters(spec.factory)
     candidates = {**dict(spec.default_parameters), **provided}
+    profile = spec.selected_profile
+    if profile is not None:
+        for key in profile.fixed_parameters:
+            expected = profile_value(profile.parameters[key])
+            actual = profile_value(candidates[key])
+            if type(actual) is not type(expected) or actual != expected:
+                raise RegistryError(
+                    f"Profile {profile.name!r} requires {key}={expected!r}. Select a matching method profile."
+                )
     if not accepts_kwargs:
         unknown = set(candidates) - set(accepted)
         if unknown:

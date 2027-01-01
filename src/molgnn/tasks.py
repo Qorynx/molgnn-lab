@@ -23,7 +23,9 @@ class TaskError(ValueError):
 class TaskAdapter(Protocol):
     """Minimal loss boundary consumed by the shared trainer."""
 
-    def loss(self, predictions: Tensor, targets: Tensor, mask: Tensor | None) -> Tensor | None:
+    def loss(
+        self, predictions: Tensor, targets: Tensor, mask: Tensor | None
+    ) -> Tensor | None:
         """Return a masked scalar loss, or ``None`` for an empty mask."""
 
 
@@ -33,10 +35,11 @@ class RegressionTaskAdapter:
 
     scaler: TargetScalerState | None = None
     loss_name: str = "mse"
+    evaluation_scaler: TargetScalerState | None = None
 
     def __post_init__(self) -> None:
-        if self.loss_name not in {"mse", "mae"}:
-            raise TaskError("regression loss_name must be 'mse' or 'mae'")
+        if self.loss_name not in {"mse", "mae", "smooth_l1"}:
+            raise TaskError("regression loss_name must be 'mse', 'mae' or 'smooth_l1'")
 
     def loss(
         self,
@@ -44,7 +47,7 @@ class RegressionTaskAdapter:
         targets: Tensor,
         mask: Tensor | None,
     ) -> Tensor | None:
-        valid_mask = _validate_task_batch(predictions, targets, mask)
+        valid_mask = validate_task_batch(predictions, targets, mask)
         if not valid_mask.any():
             return None
         scaled_targets = (
@@ -52,7 +55,11 @@ class RegressionTaskAdapter:
             if self.scaler is not None
             else targets
         )
-        error = predictions[valid_mask] - scaled_targets[valid_mask]
+        return self._reduce(predictions[valid_mask] - scaled_targets[valid_mask])
+
+    def _reduce(self, error: Tensor) -> Tensor:
+        if self.loss_name == "smooth_l1":
+            return F.smooth_l1_loss(error, torch.zeros_like(error))
         return error.abs().mean() if self.loss_name == "mae" else error.square().mean()
 
     def inverse_predictions(self, predictions: Tensor) -> Tensor:
@@ -60,6 +67,18 @@ class RegressionTaskAdapter:
         if self.scaler is None:
             return predictions
         return inverse_predictions(predictions, self.scaler)
+
+    def evaluation_loss(
+        self, predictions: Tensor, targets: Tensor, mask: Tensor
+    ) -> Tensor | None:
+        if self.evaluation_scaler is None:
+            return self.loss(predictions, targets, mask)
+        valid = validate_task_batch(predictions, targets, mask)
+        if not valid.any():
+            return None
+        _, scale = _state_for(targets, self.evaluation_scaler)
+        error = ((predictions - targets) / scale)[valid]
+        return self._reduce(error)
 
 
 @dataclass(frozen=True)
@@ -72,22 +91,31 @@ class BinaryClassificationTaskAdapter:
         targets: Tensor,
         mask: Tensor | None,
     ) -> Tensor | None:
-        valid_mask = _validate_task_batch(predictions, targets, mask)
-        observed_targets = targets[valid_mask]
-        if observed_targets.numel() == 0:
+        valid_mask = validate_binary_targets(predictions, targets, mask)
+        if not valid_mask.any():
             return None
-        if not torch.isfinite(observed_targets).all() or not torch.all(
-            (observed_targets == 0) | (observed_targets == 1)
-        ):
-            raise TaskError("binary classification targets must be finite 0/1 values")
         return F.binary_cross_entropy_with_logits(
-            predictions[valid_mask], observed_targets, reduction="mean"
+            predictions[valid_mask], targets[valid_mask], reduction="mean"
         )
+
+
+def validate_binary_targets(
+    predictions: Tensor, targets: Tensor, mask: Tensor | None
+) -> Tensor:
+    valid_mask = validate_task_batch(predictions, targets, mask)
+    observed = targets[valid_mask]
+    if not torch.isfinite(observed).all() or not torch.all(
+        (observed == 0) | (observed == 1)
+    ):
+        raise TaskError("binary classification targets must be finite 0/1 values")
+    return valid_mask
 
 
 def build_task_adapter(
     config: TaskConfig,
     scaler: TargetScalerState | None = None,
+    *,
+    training_target_scaling: bool | None = None,
 ) -> TaskAdapter:
     """Build the task adapter declared by a validated :class:`TaskConfig`."""
     if config.type == "regression":
@@ -95,6 +123,10 @@ def build_task_adapter(
             raise TaskError("regression task requires loss='mse' or loss='mae'")
         if config.target_scaling and scaler is None:
             raise TaskError("regression target scaling requires a TargetScalerState")
+        if training_target_scaling is False and config.target_scaling:
+            return RegressionTaskAdapter(
+                loss_name=config.loss, evaluation_scaler=scaler
+            )
         return RegressionTaskAdapter(
             scaler if config.target_scaling else None, loss_name=config.loss
         )
@@ -193,7 +225,8 @@ def fit_target_scaler(
     mean[has_values] = sums[has_values] / counts[has_values]
     variance = torch.zeros(target_count, dtype=torch.float64)
     variance[has_values] = (
-        sum_squares[has_values] / counts[has_values] - mean[has_values] * mean[has_values]
+        sum_squares[has_values] / counts[has_values]
+        - mean[has_values] * mean[has_values]
     ).clamp_min(0.0)
     standard_deviation = torch.sqrt(variance)
     usable_scale = (counts > 1) & (standard_deviation >= 1e-12)
@@ -246,7 +279,9 @@ def _validate_train_indices(
     try:
         indices = tuple(train_indices)
     except TypeError as exc:
-        raise TaskError("train_indices must be a non-empty sequence of dataset indices") from exc
+        raise TaskError(
+            "train_indices must be a non-empty sequence of dataset indices"
+        ) from exc
     if not indices:
         raise TaskError("train_indices must not be empty")
     seen: set[int] = set()
@@ -254,7 +289,9 @@ def _validate_train_indices(
         if isinstance(index, bool) or not isinstance(index, int):
             raise TaskError(f"train_indices contains a non-integer index: {index!r}")
         if index < 0 or index >= len(dataset):
-            raise TaskError(f"train_indices contains index {index} outside dataset bounds")
+            raise TaskError(
+                f"train_indices contains index {index} outside dataset bounds"
+            )
         if index in seen:
             raise TaskError(f"train_indices contains duplicate index {index}")
         seen.add(index)
@@ -302,7 +339,9 @@ def _resolve_num_targets(
     return num_targets
 
 
-def _validate_target_tensor(targets: Tensor, scaler: TargetScalerState, field: str) -> None:
+def _validate_target_tensor(
+    targets: Tensor, scaler: TargetScalerState, field: str
+) -> None:
     if not isinstance(targets, Tensor):
         raise TaskError(f"{field} must be a torch.Tensor")
     if targets.ndim < 1 or targets.shape[-1] != scaler.mean.numel():
@@ -328,7 +367,7 @@ def _state_for(targets: Tensor, scaler: TargetScalerState) -> tuple[Tensor, Tens
     )
 
 
-def _validate_task_batch(
+def validate_task_batch(
     predictions: Tensor,
     targets: Tensor,
     mask: Tensor | None,
@@ -343,7 +382,9 @@ def _validate_task_batch(
         raise TaskError("targets must be a floating-point tensor")
     valid_mask = torch.ones_like(targets, dtype=torch.bool) if mask is None else mask
     if valid_mask.shape != targets.shape or valid_mask.dtype != torch.bool:
-        raise TaskError("target mask must have the same shape as targets and dtype torch.bool")
+        raise TaskError(
+            "target mask must have the same shape as targets and dtype torch.bool"
+        )
     observed_targets = targets[valid_mask]
     if observed_targets.numel() and not torch.isfinite(observed_targets).all():
         raise TaskError("observed targets must contain only finite values")
@@ -360,4 +401,6 @@ __all__ = [
     "fit_target_scaler",
     "inverse_predictions",
     "transform_targets",
+    "validate_binary_targets",
+    "validate_task_batch",
 ]

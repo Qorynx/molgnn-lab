@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from pathlib import Path
+
 import torch
 from torch import Tensor, nn
 from torch_geometric.data import Batch
 
 from ..base import BaseMolecularModel
-from .layers import JK_MODES, MolecularGNN, jk_output_dim
+from .layers import JK_MODES, RUNTIME_CHIRALITY_TAG, MolecularGNN, jk_output_dim
 
 
 class PretrainGNNs(BaseMolecularModel):
@@ -28,12 +31,23 @@ class PretrainGNNs(BaseMolecularModel):
         "supervised_masking",
     )
 
+    chirality_vocab = RUNTIME_CHIRALITY_TAG
     required_batch_fields = (
         "pretrain_gnns_atom_attr",
         "pretrain_gnns_bond_attr",
         "edge_index",
         "batch",
     )
+
+    @staticmethod
+    def resolve_pretrained_checkpoint(parameters: Mapping[str, object]) -> Path | None:
+        from .checkpoint import resolve_checkpoint_path
+
+        path, _ = resolve_checkpoint_path(
+            parameters.get("pretrained_variant"),
+            parameters.get("pretrained_checkpoint"),
+        )
+        return path
 
     def __init__(
         self,
@@ -71,7 +85,13 @@ class PretrainGNNs(BaseMolecularModel):
         self.emb_dim = emb_dim
         self.num_tasks = num_targets
         # Attribute names mirror the official GNN_graphpred module.
-        self.gnn = MolecularGNN(num_layer, emb_dim, JK=JK, drop_ratio=drop_ratio)
+        self.gnn = MolecularGNN(
+            num_layer,
+            emb_dim,
+            JK=JK,
+            drop_ratio=drop_ratio,
+            chirality_vocab=self.chirality_vocab,
+        )
         if graph_pooling == "sum":
             self.pool = self._pool_sum
         elif graph_pooling == "mean":
@@ -105,15 +125,21 @@ class PretrainGNNs(BaseMolecularModel):
 
     @staticmethod
     def _pool_sum(node_features: Tensor, batch: Tensor) -> Tensor:
-        pooled = node_features.new_zeros((int(batch.max().item()) + 1, node_features.shape[1]))
+        pooled = node_features.new_zeros(
+            (int(batch.max().item()) + 1, node_features.shape[1])
+        )
         return pooled.index_add_(0, batch, node_features)
 
     @staticmethod
     def _pool_mean(node_features: Tensor, batch: Tensor) -> Tensor:
-        pooled = node_features.new_zeros((int(batch.max().item()) + 1, node_features.shape[1]))
+        pooled = node_features.new_zeros(
+            (int(batch.max().item()) + 1, node_features.shape[1])
+        )
         pooled.index_add_(0, batch, node_features)
         counts = (
-            torch.bincount(batch, minlength=pooled.shape[0]).unsqueeze(-1).to(node_features.dtype)
+            torch.bincount(batch, minlength=pooled.shape[0])
+            .unsqueeze(-1)
+            .to(node_features.dtype)
         )
         return pooled / counts.clamp_min(1.0)
 
@@ -122,7 +148,9 @@ class PretrainGNNs(BaseMolecularModel):
         # global_max_pool semantics: pure per-graph scatter max, preserving
         # negative maxima (no zero clamp).
         num_graphs = int(batch.max().item()) + 1
-        pooled = node_features.new_full((num_graphs, node_features.shape[1]), float("-inf"))
+        pooled = node_features.new_full(
+            (num_graphs, node_features.shape[1]), float("-inf")
+        )
         pooled.scatter_reduce_(
             0,
             batch.unsqueeze(-1).expand_as(node_features),
@@ -132,7 +160,9 @@ class PretrainGNNs(BaseMolecularModel):
         )
         return pooled
 
-    def encode_nodes(self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor) -> Tensor:
+    def encode_nodes(
+        self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor
+    ) -> Tensor:
         return self.gnn(atom_attr, edge_index, bond_attr)
 
     def forward(self, batch: Batch) -> Tensor:

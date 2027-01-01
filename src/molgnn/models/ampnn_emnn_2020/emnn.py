@@ -21,15 +21,23 @@ class EMNN(BaseMolecularModel):
     Each covalent bond is represented by its paired directed edges.  A static
     oriented edge embedding participates in every message update, while the
     dynamic edge state is propagated from incoming directed edges with the
-    immediate reverse edge excluded.  The implementation follows the paper's
-    recurrent update ``GRUCell(message, previous_edge_memory)`` rather than
-    the legacy source's omitted GRU hidden-state argument.
+    immediate reverse edge excluded. The canonical profile uses the paper's
+    recurrent hidden state. The drug-discovery profile follows the dense
+    EMN edge orientation and omitted GRU hidden-state argument.
     """
 
     required_batch_fields = (
         "x",
         "edge_index",
         "edge_attr",
+        "reverse_edge_index",
+        "batch",
+    )
+
+    native_fields = (
+        "drug_atom_features",
+        "edge_index",
+        "drug_bond_features",
         "reverse_edge_index",
         "batch",
     )
@@ -49,8 +57,16 @@ class EMNN(BaseMolecularModel):
         predictor_hidden_dims: Sequence[int] = (100, 100),
         dropout: float = 0.0,
         num_targets: int = 1,
+        feature_profile: str = "canonical",
+        output_dropout: float | None = None,
     ) -> None:
         super().__init__()
+        if feature_profile not in {"canonical", "drug_discovery"}:
+            raise ValueError("Unknown EMNN input profile")
+        self.native = feature_profile == "drug_discovery"
+        if self.native:
+            self.required_batch_fields = self.native_fields
+            atom_dim, bond_dim = 75, 4
         for value, field in (
             (atom_dim, "atom_dim"),
             (bond_dim, "bond_dim"),
@@ -124,7 +140,7 @@ class EMNN(BaseMolecularModel):
             gather_dim,
             predictor_widths,
             num_targets,
-            dropout=self.dropout,
+            dropout=self.dropout if output_dropout is None else output_dropout,
             bias=False,
         )
 
@@ -149,15 +165,22 @@ class EMNN(BaseMolecularModel):
                     torch.cat((x[source], x[edge_index[1]], edge_attr), dim=-1)
                 )
             )
+            # Source row (i,j) reads rows (j,k) and pools at i. Only the
+            # message lookup changes direction, not the ordered embedding.
+            message_edges = edge_index.flip(0) if self.native else edge_index
             for _ in range(self.num_message_passing_steps):
                 messages = self._edge_messages(
                     static_edges,
                     edge_memories,
-                    edge_index,
+                    message_edges,
                     reverse_edge_index,
                     num_nodes=x.shape[0],
                 )
-                edge_memories = self.gru(messages, edge_memories)
+                edge_memories = (
+                    self.gru(messages)
+                    if self.native
+                    else self.gru(messages, edge_memories)
+                )
             node_states = scatter(
                 edge_memories,
                 source,

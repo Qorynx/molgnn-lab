@@ -7,9 +7,9 @@ from .checkpoint import (
     load_pvd_pretrainer,
 )
 from .denoising import (
+    PositionNormalizer,
     PVDPretrainer,
     PVDPretrainingLoss,
-    PositionNormalizer,
     corrupt_pvd_batch,
     sample_position_noise,
 )

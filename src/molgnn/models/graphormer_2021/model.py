@@ -108,7 +108,9 @@ class _GraphormerAttentionBias(nn.Module):
         atom_bias[pair_ids] = self.spatial_pos_embedding(spatial_pos)
 
         if path_ids.numel():
-            edge_values = self.edge_encoder(_single_embedding_ids(path_edge_type)).mean(dim=1)
+            edge_values = self.edge_encoder(_single_embedding_ids(path_edge_type)).mean(
+                dim=1
+            )
             edge_values = torch.bmm(
                 edge_values.unsqueeze(1), self.edge_dis_encoder[path_step]
             ).squeeze(1)
@@ -118,9 +120,11 @@ class _GraphormerAttentionBias(nn.Module):
             path_lengths[pair_ids] = spatial_pos
             atom_bias = atom_bias + path_bias / path_lengths.clamp_min(1).unsqueeze(-1)
 
-        attention_bias = atom_bias.reshape(
-            node_count, node_count, self.num_heads
-        ).permute(2, 0, 1).new_zeros((self.num_heads, node_count + 1, node_count + 1))
+        attention_bias = (
+            atom_bias.reshape(node_count, node_count, self.num_heads)
+            .permute(2, 0, 1)
+            .new_zeros((self.num_heads, node_count + 1, node_count + 1))
+        )
         attention_bias[:, 1:, 1:] = atom_bias.reshape(
             node_count, node_count, self.num_heads
         ).permute(2, 0, 1)
@@ -185,12 +189,24 @@ class Graphormer(BaseMolecularModel):
         if hidden_dim % num_heads:
             raise ValueError("hidden_dim must be divisible by num_heads")
         _dropout(dropout)
-        if not isinstance(pre_layernorm, bool) or not isinstance(embedding_layernorm, bool):
+        if not isinstance(pre_layernorm, bool) or not isinstance(
+            embedding_layernorm, bool
+        ):
             raise ValueError("pre_layernorm and embedding_layernorm must be booleans")
-        if tuple(_positive_ints(atom_feature_vocab_sizes, "atom_feature_vocab_sizes")) != ATOM_FEATURE_VOCAB_SIZES:
-            raise ValueError("Graphormer requires the canonical categorical atom feature vocabulary")
-        if tuple(_positive_ints(bond_feature_vocab_sizes, "bond_feature_vocab_sizes")) != BOND_FEATURE_VOCAB_SIZES:
-            raise ValueError("Graphormer requires the canonical categorical bond feature vocabulary")
+        if (
+            tuple(_positive_ints(atom_feature_vocab_sizes, "atom_feature_vocab_sizes"))
+            != ATOM_FEATURE_VOCAB_SIZES
+        ):
+            raise ValueError(
+                "Graphormer requires the canonical categorical atom feature vocabulary"
+            )
+        if (
+            tuple(_positive_ints(bond_feature_vocab_sizes, "bond_feature_vocab_sizes"))
+            != BOND_FEATURE_VOCAB_SIZES
+        ):
+            raise ValueError(
+                "Graphormer requires the canonical categorical bond feature vocabulary"
+            )
 
         self.hidden_dim = hidden_dim
         self.max_degree = max_degree
@@ -202,7 +218,9 @@ class Graphormer(BaseMolecularModel):
         self.in_degree_encoder = nn.Embedding(max_degree, hidden_dim)
         self.out_degree_encoder = nn.Embedding(max_degree, hidden_dim)
         self.graph_token = nn.Parameter(torch.empty(1, hidden_dim))
-        self.embedding_norm = nn.LayerNorm(hidden_dim) if embedding_layernorm else nn.Identity()
+        self.embedding_norm = (
+            nn.LayerNorm(hidden_dim) if embedding_layernorm else nn.Identity()
+        )
         self.embedding_dropout = nn.Dropout(dropout)
         self.attention_bias = _GraphormerAttentionBias(num_heads, max_path_length)
         effective_ffn_dim = hidden_dim if ffn_dim is None else ffn_dim
@@ -240,7 +258,9 @@ class Graphormer(BaseMolecularModel):
         ) = self._batch_tensors(batch)
         outputs: list[Tensor] = []
         for graph_index in range(num_graphs):
-            node_ids = torch.nonzero(graph_batch == graph_index, as_tuple=False).flatten()
+            node_ids = torch.nonzero(
+                graph_batch == graph_index, as_tuple=False
+            ).flatten()
             outputs.append(
                 self._forward_graph(
                     x.dtype,
@@ -272,17 +292,26 @@ class Graphormer(BaseMolecularModel):
     ) -> Tensor:
         node_count = categorical_x.shape[0]
         local_map = torch.full(
-            (int(node_ids.max().item()) + 1,), -1, dtype=torch.long, device=node_ids.device
+            (int(node_ids.max().item()) + 1,),
+            -1,
+            dtype=torch.long,
+            device=node_ids.device,
         )
         local_map[node_ids] = torch.arange(node_count, device=node_ids.device)
-        pair_mask = torch.isin(pair_index[0], node_ids) & torch.isin(pair_index[1], node_ids)
+        pair_mask = torch.isin(pair_index[0], node_ids) & torch.isin(
+            pair_index[1], node_ids
+        )
         local_pair = local_map[pair_index[:, pair_mask]]
         pair_ids = local_pair[0] * node_count + local_pair[1]
         pair_values = spatial_pos[pair_mask]
         if torch.unique(pair_ids).numel() != node_count * node_count:
-            raise ValueError("batch.graphormer_pair_index must enumerate every ordered pair")
+            raise ValueError(
+                "batch.graphormer_pair_index must enumerate every ordered pair"
+            )
 
-        path_mask = torch.isin(path_index[0], node_ids) & torch.isin(path_index[1], node_ids)
+        path_mask = torch.isin(path_index[0], node_ids) & torch.isin(
+            path_index[1], node_ids
+        )
         local_path = local_map[path_index[:, path_mask]]
         path_ids = local_path[0] * node_count + local_path[1]
         local_path_step = path_step[path_mask]
@@ -292,7 +321,9 @@ class Graphormer(BaseMolecularModel):
         node_values = self.atom_encoder(_single_embedding_ids(categorical_x)).sum(dim=1)
         node_values = node_values + self.in_degree_encoder(in_degree)
         node_values = node_values + self.out_degree_encoder(out_degree)
-        values = torch.cat((self.graph_token.to(dtype=dtype), node_values), dim=0).unsqueeze(0)
+        values = torch.cat(
+            (self.graph_token.to(dtype=dtype), node_values), dim=0
+        ).unsqueeze(0)
         values = self.embedding_dropout(self.embedding_norm(values))
 
         attention_bias = self.attention_bias(
@@ -306,14 +337,28 @@ class Graphormer(BaseMolecularModel):
         far_pairs = pair_values >= self.spatial_pos_max
         if bool(far_pairs.any()):
             far_ids = pair_ids[far_pairs]
-            attention_bias[:, far_ids // node_count + 1, far_ids % node_count + 1] = -torch.inf
+            attention_bias[
+                :, far_ids // node_count + 1, far_ids % node_count + 1
+            ] = -torch.inf
         for layer in self.layers:
             values = layer(values, attention_bias)
         return values[:, 0, :]
 
     def _batch_tensors(
         self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, int]:
+    ) -> tuple[
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        int,
+    ]:
         names = self.required_batch_fields
         values = tuple(getattr(batch, name, None) for name in names)
         if not all(isinstance(value, Tensor) for value in values):
@@ -333,10 +378,21 @@ class Graphormer(BaseMolecularModel):
             graph_batch,
         ) = values
         assert all(isinstance(value, Tensor) for value in values)
-        if x.ndim != 2 or x.shape[0] < 1 or x.dtype != torch.float32 or not torch.isfinite(x).all():
+        if (
+            x.ndim != 2
+            or x.shape[0] < 1
+            or x.dtype != torch.float32
+            or not torch.isfinite(x).all()
+        ):
             raise ValueError("batch.x must be a non-empty finite float32 tensor")
-        if edge_attr.ndim != 2 or edge_attr.shape[0] != edge_index.shape[1] or edge_attr.dtype != torch.float32:
-            raise ValueError("batch.edge_attr must be float32 and align with batch.edge_index")
+        if (
+            edge_attr.ndim != 2
+            or edge_attr.shape[0] != edge_index.shape[1]
+            or edge_attr.dtype != torch.float32
+        ):
+            raise ValueError(
+                "batch.edge_attr must be float32 and align with batch.edge_index"
+            )
         num_graphs = validate_batched_molecular_graph(
             edge_index,
             graph_batch,
@@ -345,16 +401,30 @@ class Graphormer(BaseMolecularModel):
             edge_field="edge_index",
             forbid_self_loops=True,
         )
-        if categorical_x.shape != (x.shape[0], ATOM_FEATURE_COUNT) or categorical_x.dtype != torch.long:
-            raise ValueError("batch.graphormer_x must have shape [N, 8] and dtype torch.long")
+        if (
+            categorical_x.shape != (x.shape[0], ATOM_FEATURE_COUNT)
+            or categorical_x.dtype != torch.long
+        ):
+            raise ValueError(
+                "batch.graphormer_x must have shape [N, 8] and dtype torch.long"
+            )
         _validate_categorical(categorical_x, ATOM_FEATURE_VOCAB_SIZES, "graphormer_x")
         for degree, name in ((in_degree, "in_degree"), (out_degree, "out_degree")):
             if degree.shape != (x.shape[0],) or degree.dtype != torch.long:
-                raise ValueError(f"batch.graphormer_{name} must have shape [N] and dtype torch.long")
+                raise ValueError(
+                    f"batch.graphormer_{name} must have shape [N] and dtype torch.long"
+                )
             if degree.min() < 0 or degree.max() >= self.max_degree:
                 raise ValueError(f"batch.graphormer_{name} exceeds max_degree")
         _validate_pairs(pair_index, spatial_pos, graph_batch, num_graphs, x.shape[0])
-        _validate_paths(path_index, path_step, path_edge_type, graph_batch, x.shape[0], self.max_path_length)
+        _validate_paths(
+            path_index,
+            path_step,
+            path_edge_type,
+            graph_batch,
+            x.shape[0],
+            self.max_path_length,
+        )
         if any(value.device != x.device for value in values):
             raise ValueError("Graphormer batch tensors must share the node device")
         return (
@@ -373,13 +443,17 @@ class Graphormer(BaseMolecularModel):
 
 
 def _single_embedding_ids(values: Tensor) -> Tensor:
-    offsets = 1 + torch.arange(
-        values.shape[1], device=values.device, dtype=torch.long
-    ) * FEATURE_EMBEDDING_OFFSET
+    offsets = (
+        1
+        + torch.arange(values.shape[1], device=values.device, dtype=torch.long)
+        * FEATURE_EMBEDDING_OFFSET
+    )
     return values + offsets
 
 
-def _validate_categorical(values: Tensor, vocab_sizes: Sequence[int], name: str) -> None:
+def _validate_categorical(
+    values: Tensor, vocab_sizes: Sequence[int], name: str
+) -> None:
     for column, size in enumerate(vocab_sizes):
         if values[:, column].min() < 0 or values[:, column].max() >= size:
             raise ValueError(f"batch.{name} contains an invalid categorical id")
@@ -392,8 +466,14 @@ def _validate_pairs(
     num_graphs: int,
     num_nodes: int,
 ) -> None:
-    if pair_index.ndim != 2 or pair_index.shape[0] != 2 or pair_index.dtype != torch.long:
-        raise ValueError("batch.graphormer_pair_index must have shape [2, P] and dtype torch.long")
+    if (
+        pair_index.ndim != 2
+        or pair_index.shape[0] != 2
+        or pair_index.dtype != torch.long
+    ):
+        raise ValueError(
+            "batch.graphormer_pair_index must have shape [2, P] and dtype torch.long"
+        )
     if spatial_pos.shape != (pair_index.shape[1],) or spatial_pos.dtype != torch.long:
         raise ValueError("batch.graphormer_spatial_pos must align with pair_index")
     if pair_index.numel() == 0 or pair_index.min() < 0 or pair_index.max() >= num_nodes:
@@ -402,10 +482,14 @@ def _validate_pairs(
         raise ValueError("batch.graphormer_spatial_pos contains an invalid SPD value")
     source, target = pair_index
     if not torch.equal(graph_batch[source], graph_batch[target]):
-        raise ValueError("batch.graphormer_pair_index must not connect different graphs")
+        raise ValueError(
+            "batch.graphormer_pair_index must not connect different graphs"
+        )
     counts = torch.bincount(graph_batch, minlength=num_graphs)
     if pair_index.shape[1] != int(counts.square().sum().item()):
-        raise ValueError("batch.graphormer_pair_index must enumerate every ordered pair")
+        raise ValueError(
+            "batch.graphormer_pair_index must enumerate every ordered pair"
+        )
     starts = torch.cat((counts.new_zeros(1), counts.cumsum(0)))
     for graph_index, (start, stop) in enumerate(
         zip(starts[:-1].tolist(), starts[1:].tolist(), strict=True)
@@ -415,7 +499,9 @@ def _validate_pairs(
         local_target = target[graph_mask] - start
         pair_ids = local_source * (stop - start) + local_target
         if torch.unique(pair_ids).numel() != (stop - start) ** 2:
-            raise ValueError("batch.graphormer_pair_index must not omit or duplicate pairs")
+            raise ValueError(
+                "batch.graphormer_pair_index must not omit or duplicate pairs"
+            )
 
 
 def _validate_paths(
@@ -426,20 +512,37 @@ def _validate_paths(
     num_nodes: int,
     max_path_length: int,
 ) -> None:
-    if path_index.ndim != 2 or path_index.shape[0] != 2 or path_index.dtype != torch.long:
-        raise ValueError("batch.graphormer_path_index must have shape [2, K] and dtype torch.long")
+    if (
+        path_index.ndim != 2
+        or path_index.shape[0] != 2
+        or path_index.dtype != torch.long
+    ):
+        raise ValueError(
+            "batch.graphormer_path_index must have shape [2, K] and dtype torch.long"
+        )
     if path_step.shape != (path_index.shape[1],) or path_step.dtype != torch.long:
         raise ValueError("batch.graphormer_path_step must align with path_index")
-    if path_edge_type.shape != (path_index.shape[1], BOND_FEATURE_COUNT) or path_edge_type.dtype != torch.long:
-        raise ValueError("batch.graphormer_path_edge_type must have shape [K, 4] and dtype torch.long")
+    if (
+        path_edge_type.shape != (path_index.shape[1], BOND_FEATURE_COUNT)
+        or path_edge_type.dtype != torch.long
+    ):
+        raise ValueError(
+            "batch.graphormer_path_edge_type must have shape [K, 4] and dtype torch.long"
+        )
     if path_index.numel():
         if path_index.min() < 0 or path_index.max() >= num_nodes:
-            raise ValueError("batch.graphormer_path_index contains an invalid node index")
+            raise ValueError(
+                "batch.graphormer_path_index contains an invalid node index"
+            )
         if not torch.equal(graph_batch[path_index[0]], graph_batch[path_index[1]]):
-            raise ValueError("batch.graphormer_path_index must not connect different graphs")
+            raise ValueError(
+                "batch.graphormer_path_index must not connect different graphs"
+            )
         if path_step.min() < 0 or path_step.max() >= max_path_length:
             raise ValueError("batch.graphormer_path_step exceeds max_path_length")
-        _validate_categorical(path_edge_type, BOND_FEATURE_VOCAB_SIZES, "graphormer_path_edge_type")
+        _validate_categorical(
+            path_edge_type, BOND_FEATURE_VOCAB_SIZES, "graphormer_path_edge_type"
+        )
 
 
 def _validate_path_lengths(
@@ -453,7 +556,9 @@ def _validate_path_lengths(
     )
     actual = torch.bincount(path_ids, minlength=node_count * node_count)
     if not torch.equal(actual, expected):
-        raise ValueError("Graphormer path records must contain one edge per shortest-path hop")
+        raise ValueError(
+            "Graphormer path records must contain one edge per shortest-path hop"
+        )
 
 
 def _positive_int(value: int, name: str) -> None:
@@ -471,7 +576,11 @@ def _positive_ints(value: Sequence[int], name: str) -> tuple[int, ...]:
 
 
 def _dropout(value: float) -> None:
-    if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value < 1:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (float, int))
+        or not 0 <= value < 1
+    ):
         raise ValueError("dropout must be in [0, 1)")
 
 

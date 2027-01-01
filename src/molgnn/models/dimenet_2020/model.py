@@ -29,6 +29,11 @@ class DimeNet2020(BaseMolecularModel):
     interpreted as either input.
     """
 
+    radial_type = RadialBesselBasis
+    spherical_type = SphericalBesselBasis
+    embedding_type = EmbeddingBlock
+    interaction_type = InteractionBlock
+
     required_batch_fields = (
         "atomic_number",
         "pos",
@@ -84,24 +89,24 @@ class DimeNet2020(BaseMolecularModel):
         self.num_targets = num_targets
         self.cutoff = DIMENET_CUTOFF
 
-        self.radial_basis = RadialBesselBasis(
+        self.radial_basis = self.radial_type(
             num_radial,
             cutoff=self.cutoff,
             envelope_p=self.envelope_p,
         )
-        self.spherical_basis = SphericalBesselBasis(
+        self.spherical_basis = self.spherical_type(
             num_spherical,
             num_radial,
             cutoff=self.cutoff,
             envelope_p=self.envelope_p,
         )
-        self.embedding_block = EmbeddingBlock(
+        self.embedding_block = self.embedding_type(
             num_radial,
             hidden_dim,
             max_atomic_number,
         )
         self.interaction_blocks = nn.ModuleList(
-            InteractionBlock(
+            self.interaction_type(
                 hidden_dim,
                 num_bilinear,
                 num_spherical,

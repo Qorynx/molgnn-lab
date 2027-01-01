@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import overload
@@ -15,6 +14,7 @@ from torch_geometric.datasets import QM9 as PyGQM9
 from ..data import MolecularData, validate_molecular_data
 from ..dataset import DatasetError
 from ..featurizer import CANONICAL_FEATURE_SCHEMA_V1, featurize_mol
+from ..provenance import content_hash, file_hash
 
 QM9_TARGETS = (
     "mu",
@@ -48,7 +48,7 @@ class QM9MolecularDataset(Dataset[MolecularData]):
 
     def __init__(self, root: str | Path, *, target_columns: Sequence[str]) -> None:
         self.path = Path(root).expanduser().resolve()
-        self.target_names = _target_columns(target_columns)
+        self.target_names = validate_qm9_targets(target_columns)
         self._target_indices = tuple(
             QM9_TARGETS.index(name.lower()) for name in self.target_names
         )
@@ -107,6 +107,19 @@ class QM9MolecularDataset(Dataset[MolecularData]):
             raise QM9DatasetError(
                 f"QM9 SDF/PyG atom order mismatch at source molecule {source_index}"
             )
+        # The public SMILES may reorder atoms or omit the explicit hydrogens in the SDF.
+        coordinates = torch.as_tensor(
+            mol.GetConformer().GetPositions(), dtype=pos.dtype
+        )
+        # V2000 writes four decimal places. PyG may retain the pre-write coordinates.
+        if pos.shape != coordinates.shape or not torch.allclose(
+            pos, coordinates, atol=0.5e-4, rtol=torch.finfo(pos.dtype).eps
+        ):
+            raise QM9DatasetError(
+                f"QM9 SDF/PyG coordinate mismatch at source molecule {source_index}"
+            )
+        # PyG recursively expands raw bytes into lists on clone() and to(device).
+        data.source_mol_hex = mol.ToBinary(Chem.PropertyPickleOptions.AllProps).hex()
         data.atomic_number = atomic_number
         data.pos = pos
         validate_molecular_data(data, self.feature_schema, len(self.target_names))
@@ -135,15 +148,17 @@ class QM9MolecularDataset(Dataset[MolecularData]):
         return None
 
     def fingerprint(self) -> str:
-        digest = hashlib.sha256()
-        processed_path = Path(self._source.processed_paths[0])
-        with processed_path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
+        return content_hash(
+            {
+                "structure_sdf": file_hash(Path(self._source.raw_paths[0])),
+                "processed_graphs_and_targets": file_hash(
+                    Path(self._source.processed_paths[0])
+                ),
+            }
+        )
 
 
-def _target_columns(values: Sequence[str]) -> tuple[str, ...]:
+def validate_qm9_targets(values: Sequence[str]) -> tuple[str, ...]:
     if isinstance(values, (str, bytes)):
         raise QM9DatasetError("QM9 target_columns must be a sequence")
     result = tuple(str(value).strip() for value in values)
@@ -162,4 +177,9 @@ def _target_columns(values: Sequence[str]) -> tuple[str, ...]:
     return result
 
 
-__all__ = ["QM9_TARGETS", "QM9DatasetError", "QM9MolecularDataset"]
+__all__ = [
+    "QM9_TARGETS",
+    "QM9DatasetError",
+    "QM9MolecularDataset",
+    "validate_qm9_targets",
+]

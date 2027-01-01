@@ -102,7 +102,9 @@ class EfficientBilinear(nn.Module):
         edge_count, basis_dim, order_count = radial_down.shape
         pair_count = reduce_edge.shape[0]
         if basis_dim != self.basis_dim:
-            raise ValueError("radial down-projection width does not match bilinear basis_dim")
+            raise ValueError(
+                "radial down-projection width does not match bilinear basis_dim"
+            )
         if angular.shape != (pair_count, order_count):
             raise ValueError("angular basis has an invalid grouped shape")
         if incoming.shape != (pair_count, self.message_dim):
@@ -114,12 +116,16 @@ class EfficientBilinear(nn.Module):
         if reduce_edge.min() < 0 or reduce_edge.max() >= edge_count:
             raise ValueError("reduce_edge contains an invalid edge index")
         if bool((reduce_edge[1:] < reduce_edge[:-1]).any()):
-            raise ValueError("reduce_edge must be sorted for grouped GemNet aggregation")
+            raise ValueError(
+                "reduce_edge must be sorted for grouped GemNet aggregation"
+            )
 
         counts = torch.bincount(reduce_edge, minlength=edge_count)
         max_count = int(counts.max().item())
         starts = torch.cumsum(counts, dim=0) - counts
-        slots = torch.arange(pair_count, device=reduce_edge.device) - starts[reduce_edge]
+        slots = (
+            torch.arange(pair_count, device=reduce_edge.device) - starts[reduce_edge]
+        )
         angular_dense = angular.new_zeros((edge_count, order_count, max_count))
         message_dense = incoming.new_zeros((edge_count, max_count, self.message_dim))
         angular_dense[reduce_edge, :, slots] = angular
@@ -138,7 +144,9 @@ class EdgeEmbedding(nn.Module):
     def forward(
         self, atoms: Tensor, edge_values: Tensor, source: Tensor, target: Tensor
     ) -> Tensor:
-        return self.dense(torch.cat((atoms[target], atoms[source], edge_values), dim=-1))
+        return self.dense(
+            torch.cat((atoms[target], atoms[source], edge_values), dim=-1)
+        )
 
 
 class TripletInteraction(nn.Module):
@@ -179,7 +187,9 @@ class TripletInteraction(nn.Module):
         aggregated = self.sum_scale(
             self.bilinear(radial_down, angular, incoming, reduce_edge)
         )
-        return (self.up_ca(aggregated) + self.up_ac(aggregated)[reverse_edge]) / math.sqrt(2)
+        return (
+            self.up_ca(aggregated) + self.up_ac(aggregated)[reverse_edge]
+        ) / math.sqrt(2)
 
 
 class QuadrupletInteraction(nn.Module):
@@ -225,7 +235,9 @@ class QuadrupletInteraction(nn.Module):
         aggregated = self.sum_scale(
             self.bilinear(radial_down, angular, incoming, reduce_edge)
         )
-        return (self.up_ca(aggregated) + self.up_ac(aggregated)[reverse_edge]) / math.sqrt(2)
+        return (
+            self.up_ca(aggregated) + self.up_ac(aggregated)[reverse_edge]
+        ) / math.sqrt(2)
 
 
 class AtomUpdate(nn.Module):
@@ -242,7 +254,9 @@ class AtomUpdate(nn.Module):
         self.rbf_up = Dense(rbf_dim, edge_dim)
         self.sum_scale = ScaleFactor(scale)
         self.input = Dense(edge_dim, atom_dim, activation=True)
-        self.residual = nn.ModuleList(ResidualLayer(atom_dim) for _ in range(num_residual))
+        self.residual = nn.ModuleList(
+            ResidualLayer(atom_dim) for _ in range(num_residual)
+        )
 
     def forward(
         self, atoms: Tensor, messages: Tensor, rbf: Tensor, target: Tensor
@@ -271,7 +285,9 @@ class OutputBlock(nn.Module):
         self.rbf_up = Dense(rbf_dim, edge_dim)
         self.sum_scale = ScaleFactor(scale)
         self.input = Dense(edge_dim, atom_dim, activation=True)
-        self.residual = nn.ModuleList(ResidualLayer(atom_dim) for _ in range(num_residual))
+        self.residual = nn.ModuleList(
+            ResidualLayer(atom_dim) for _ in range(num_residual)
+        )
         self.output = Dense(atom_dim, num_targets)
         if output_initializer == "zeros":
             nn.init.zeros_(self.output.linear.weight)
@@ -397,7 +413,9 @@ class InteractionBlock(nn.Module):
                     quadruplet_expand,
                 )
             ):
-                raise ValueError("GemNet-Q interaction is missing quadruplet basis data")
+                raise ValueError(
+                    "GemNet-Q interaction is missing quadruplet basis data"
+                )
             assert self.quadruplet is not None
             assert rbf_quadruplet is not None
             assert quadruplet_cbf is not None
@@ -425,7 +443,9 @@ class InteractionBlock(nn.Module):
         for layer in self.after_skip:
             messages = layer(messages)
 
-        atoms = (atoms + self.atom_update(atoms, messages, rbf_atom, target)) / math.sqrt(2)
+        atoms = (
+            atoms + self.atom_update(atoms, messages, rbf_atom, target)
+        ) / math.sqrt(2)
         edge_update = self.concat(atoms, messages, source, target)
         for layer in self.concat_residual:
             edge_update = layer(edge_update)

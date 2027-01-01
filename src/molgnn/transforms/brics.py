@@ -12,6 +12,7 @@ from torch import Tensor
 
 from ..data import MolecularData
 from .base import TransformError
+from .native_features import source_molecule
 
 
 @dataclass(frozen=True)
@@ -58,8 +59,10 @@ def _resolve_brics_partition(data: MolecularData) -> _BRICSPartition:
 
     smiles = getattr(data, "smiles", None)
     if not isinstance(smiles, str) or not smiles:
-        raise TransformError(f"sample {_sample_id(data)} is missing source SMILES metadata")
-    mol = Chem.MolFromSmiles(smiles)
+        raise TransformError(
+            f"sample {_sample_id(data)} is missing source SMILES metadata"
+        )
+    mol = source_molecule(data, smiles)
     if mol is None:
         raise TransformError(f"sample {_sample_id(data)} has invalid source SMILES")
 
@@ -68,16 +71,26 @@ def _resolve_brics_partition(data: MolecularData) -> _BRICSPartition:
     edge_attr = getattr(data, "edge_attr", None)
     if not isinstance(x, Tensor) or x.ndim != 2:
         raise TransformError(f"sample {_sample_id(data)} has invalid x")
-    if not isinstance(edge_index, Tensor) or edge_index.ndim != 2 or edge_index.shape[0] != 2:
+    if (
+        not isinstance(edge_index, Tensor)
+        or edge_index.ndim != 2
+        or edge_index.shape[0] != 2
+    ):
         raise TransformError(f"sample {_sample_id(data)} has invalid edge_index")
     if edge_index.dtype != torch.long:
-        raise TransformError(f"sample {_sample_id(data)} edge_index must have dtype torch.long")
+        raise TransformError(
+            f"sample {_sample_id(data)} edge_index must have dtype torch.long"
+        )
     if not isinstance(edge_attr, Tensor) or edge_attr.ndim != 2:
         raise TransformError(f"sample {_sample_id(data)} has invalid edge_attr")
     if edge_attr.shape[0] != edge_index.shape[1]:
-        raise TransformError(f"sample {_sample_id(data)} has mismatched edge feature count")
+        raise TransformError(
+            f"sample {_sample_id(data)} has mismatched edge feature count"
+        )
     if mol.GetNumAtoms() != x.shape[0]:
-        raise TransformError(f"sample {_sample_id(data)} source SMILES atom count does not match x")
+        raise TransformError(
+            f"sample {_sample_id(data)} source SMILES atom count does not match x"
+        )
 
     expected_edges = [
         direction

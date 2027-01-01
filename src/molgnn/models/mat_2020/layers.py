@@ -21,12 +21,12 @@ model can effectively down-weight irrelevant inputs by attending to it.
 
 from __future__ import annotations
 
+import copy
 import math
 
 import torch
-from torch import Tensor, nn
 import torch.nn.functional as F
-
+from torch import Tensor, nn
 
 # Module-level constants — kept here rather than on the class so the
 # supported options are easy to enumerate from outside the class.
@@ -92,9 +92,7 @@ class PositionwiseFeedForward(nn.Module):
         self.linears = nn.ModuleList(
             nn.Linear(d_model, d_model) for _ in range(n_dense)
         )
-        self.dropouts = nn.ModuleList(
-            nn.Dropout(dropout) for _ in range(n_dense)
-        )
+        self.dropouts = nn.ModuleList(nn.Dropout(dropout) for _ in range(n_dense))
 
         if output_activation == "tanh":
             self._final_activation: nn.Module = nn.Tanh()
@@ -169,6 +167,7 @@ class MoleculeMultiHeadAttention(nn.Module):
         trainable_lambda: bool = False,
         distance_matrix_kernel: str = "softmax",
         attn_eps: float = 1.0e-6,
+        clone_projections: bool = False,
     ) -> None:
         super().__init__()
         if d_model % h != 0:
@@ -203,9 +202,11 @@ class MoleculeMultiHeadAttention(nn.Module):
 
         # Four linear projections: Q, K, V, and the output projection.
         # Matches the upstream ``clones(nn.Linear(d_model, d_model), 4)``.
-        self.linears = nn.ModuleList(
-            nn.Linear(d_model, d_model) for _ in range(4)
-        )
+        if clone_projections:
+            projection = nn.Linear(d_model, d_model)
+            self.linears = nn.ModuleList(copy.deepcopy(projection) for _ in range(4))
+        else:
+            self.linears = nn.ModuleList(nn.Linear(d_model, d_model) for _ in range(4))
         self.dropout = nn.Dropout(dropout)
 
         if distance_matrix_kernel == "softmax":
@@ -265,7 +266,9 @@ class MoleculeMultiHeadAttention(nn.Module):
 
         # Row-normalised adjacency (Eq. 2 denominator).  ``+ eps`` prevents
         # divide-by-zero for the disconnected dummy node.
-        adj_normalised = adj_matrix / (adj_matrix.sum(dim=-1, keepdim=True) + self.attn_eps)
+        adj_normalised = adj_matrix / (
+            adj_matrix.sum(dim=-1, keepdim=True) + self.attn_eps
+        )
         # ``(B, 1, N, N)`` so it broadcasts across heads.
         p_adj = adj_normalised.unsqueeze(1)
 
@@ -359,11 +362,11 @@ class EncoderLayer(nn.Module):
 
 
 __all__ = [
+    "_AGGREGATION_MODES",
+    "_DISTANCE_KERNELS",
     "EncoderLayer",
     "LayerNorm",
     "MoleculeMultiHeadAttention",
     "PositionwiseFeedForward",
     "SublayerConnection",
-    "_AGGREGATION_MODES",
-    "_DISTANCE_KERNELS",
 ]

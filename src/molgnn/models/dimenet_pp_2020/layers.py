@@ -60,9 +60,7 @@ class InteractionPPBlock(nn.Module):
         # Transformations of Bessel and spherical basis representations (bias-free, no activation)
         self.dense_rbf1 = nn.Linear(num_radial, basis_dim, bias=False)
         self.dense_rbf2 = nn.Linear(basis_dim, hidden_dim, bias=False)
-        self.dense_sbf1 = nn.Linear(
-            num_spherical * num_radial, basis_dim, bias=False
-        )
+        self.dense_sbf1 = nn.Linear(num_spherical * num_radial, basis_dim, bias=False)
         self.dense_sbf2 = nn.Linear(basis_dim, interaction_dim, bias=False)
 
         # Dense transformations of input messages
@@ -133,10 +131,7 @@ class InteractionPPBlock(nn.Module):
         sbf_transformed = self.dense_sbf2(self.dense_sbf1(sbf))
 
         if idx_kj.numel() > 0:
-            m_kj_triplet = m_kj[idx_kj]
-            rbf_triplet = rbf_transformed[idx_ji]
-            triplet_h = m_kj_triplet * rbf_triplet
-            triplet_h = self.activation(self.down_projection(triplet_h))
+            triplet_h = self._project_triplets(m_kj, rbf_transformed, idx_kj, idx_ji)
             triplet_h = triplet_h * sbf_transformed
             aggregated = scatter(
                 triplet_h,
@@ -156,6 +151,11 @@ class InteractionPPBlock(nn.Module):
         for layer in self.after_skip:
             hidden = layer(hidden)
         return hidden
+
+    def _project_triplets(
+        self, messages: Tensor, radial: Tensor, idx_kj: Tensor, idx_ji: Tensor
+    ) -> Tensor:
+        return self.activation(self.down_projection(messages[idx_kj] * radial[idx_ji]))
 
 
 class OutputPPBlock(nn.Module):

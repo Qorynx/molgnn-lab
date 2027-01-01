@@ -150,12 +150,18 @@ def make_split(dataset: SplitDataset, config: DataConfig, seed: int) -> SplitInd
     raise SplitError(f"Unsupported split strategy: {config.split!r}")
 
 
-def validate_split_indices(split: SplitIndices, dataset: MolecularDataset | int) -> None:
+def validate_split_indices(
+    split: SplitIndices, dataset: MolecularDataset | int
+) -> None:
     """Validate bounds, coverage, uniqueness and non-empty partitions."""
     if not isinstance(split, SplitIndices):
         raise SplitError("split must be a SplitIndices instance")
     dataset_size = len(dataset) if not isinstance(dataset, int) else dataset
-    if isinstance(dataset_size, bool) or not isinstance(dataset_size, int) or dataset_size < 1:
+    if (
+        isinstance(dataset_size, bool)
+        or not isinstance(dataset_size, int)
+        or dataset_size < 1
+    ):
         raise SplitError("dataset size must be a positive integer")
 
     seen: set[int] = set()
@@ -169,7 +175,9 @@ def validate_split_indices(split: SplitIndices, dataset: MolecularDataset | int)
         local: set[int] = set()
         for index in values:
             if isinstance(index, bool) or not isinstance(index, int):
-                raise SplitError(f"split '{name}' contains a non-integer index: {index!r}")
+                raise SplitError(
+                    f"split '{name}' contains a non-integer index: {index!r}"
+                )
             if index < 0 or index >= dataset_size:
                 raise SplitError(
                     f"split '{name}' contains index {index} outside [0, {dataset_size})"
@@ -177,7 +185,9 @@ def validate_split_indices(split: SplitIndices, dataset: MolecularDataset | int)
             if index in local:
                 raise SplitError(f"split '{name}' contains duplicate index {index}")
             if index in seen:
-                raise SplitError(f"split index {index} appears in more than one partition")
+                raise SplitError(
+                    f"split index {index} appears in more than one partition"
+                )
             local.add(index)
             seen.add(index)
 
@@ -187,7 +197,9 @@ def validate_split_indices(split: SplitIndices, dataset: MolecularDataset | int)
         raise SplitError(f"split does not cover all dataset indices; missing {missing}")
 
 
-def split_rows(split: SplitIndices, dataset: SplitDataset) -> list[dict[str, int | str]]:
+def split_rows(
+    split: SplitIndices, dataset: SplitDataset
+) -> list[dict[str, int | str]]:
     """Return stable per-sample split records for artifact writers."""
     validate_split_indices(split, dataset)
     labels: dict[int, str] = {}
@@ -213,7 +225,9 @@ def _resolve_assignments(
 ) -> tuple[str, ...]:
     if assignments is None:
         if dataset.split_labels is None:
-            raise SplitError("predefined split requires assignments or a dataset split_column")
+            raise SplitError(
+                "predefined split requires assignments or a dataset split_column"
+            )
         if any(label is None for label in dataset.split_labels):
             raise SplitError("predefined split contains missing split labels")
         return tuple(label for label in dataset.split_labels if label is not None)
@@ -226,17 +240,25 @@ def _resolve_assignments(
             elif sample_id in assignments:
                 values.append(assignments[sample_id])
             else:
-                raise SplitError(f"predefined assignments missing dataset index {index}")
+                raise SplitError(
+                    f"predefined assignments missing dataset index {index}"
+                )
         return tuple(values)
 
     if isinstance(assignments, (str, bytes)):
-        raise SplitError("predefined assignments must have one label per dataset sample")
+        raise SplitError(
+            "predefined assignments must have one label per dataset sample"
+        )
     try:
         assignment_count = len(assignments)
     except TypeError as exc:
-        raise SplitError("predefined assignments must have one label per dataset sample") from exc
+        raise SplitError(
+            "predefined assignments must have one label per dataset sample"
+        ) from exc
     if assignment_count != len(dataset):
-        raise SplitError("predefined assignments must have one label per dataset sample")
+        raise SplitError(
+            "predefined assignments must have one label per dataset sample"
+        )
     return tuple(assignments)
 
 
@@ -259,7 +281,9 @@ def _validate_seed(seed: int) -> int:
     return seed
 
 
-def _split_sizes(dataset_size: int, split_ratios: Sequence[float]) -> tuple[int, int, int]:
+def _split_sizes(
+    dataset_size: int, split_ratios: Sequence[float]
+) -> tuple[int, int, int]:
     if dataset_size < 3:
         raise SplitError("at least 3 valid samples are required for a three-way split")
     if isinstance(split_ratios, (str, bytes)):
@@ -272,7 +296,8 @@ def _split_sizes(dataset_size: int, split_ratios: Sequence[float]) -> tuple[int,
         raise SplitError("split_ratios must contain exactly three values")
     try:
         ratios = tuple(
-            float(value) if not isinstance(value, bool) else float("nan") for value in ratio_values
+            float(value) if not isinstance(value, bool) else float("nan")
+            for value in ratio_values
         )
     except (TypeError, ValueError) as exc:
         raise SplitError("split_ratios must contain three numeric values") from exc
@@ -293,7 +318,9 @@ def _split_sizes(dataset_size: int, split_ratios: Sequence[float]) -> tuple[int,
             continue
         donors = [index for index, donor_size in enumerate(sizes) if donor_size > 1]
         if not donors:
-            raise SplitError("split ratios produce an empty partition; choose different ratios")
+            raise SplitError(
+                "split ratios produce an empty partition; choose different ratios"
+            )
         donor = max(donors, key=lambda index: (sizes[index], -index))
         sizes[donor] -= 1
         sizes[empty_index] = 1
@@ -301,8 +328,8 @@ def _split_sizes(dataset_size: int, split_ratios: Sequence[float]) -> tuple[int,
 
 
 __all__ = [
-    "SplitError",
     "SplitDataset",
+    "SplitError",
     "SplitIndices",
     "make_split",
     "predefined_split",

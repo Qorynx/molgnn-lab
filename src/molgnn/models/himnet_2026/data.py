@@ -45,7 +45,11 @@ class HimNetData(MolecularData):
     def __cat_dim__(self, key: str, value: Any, *args: Any, **kwargs: Any) -> Any:
         """Keep one-dimensional hierarchy metadata concatenated by rows."""
 
-        if key in {"himnet_reverse_edge_index", "himnet_node_batch", "himnet_node_type"}:
+        if key in {
+            "himnet_reverse_edge_index",
+            "himnet_node_batch",
+            "himnet_node_type",
+        }:
             return 0
         return super().__cat_dim__(key, value, *args, **kwargs)
 

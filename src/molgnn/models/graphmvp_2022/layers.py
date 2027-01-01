@@ -42,9 +42,9 @@ class SimpleGINConv(MessagePassing):
         )
         self_loop_attr[:, 0] = 4
         full_edge_attr = torch.cat((edge_attr.to(torch.long), self_loop_attr), dim=0)
-        edge_embedding = self.edge_embedding1(full_edge_attr[:, 0]) + self.edge_embedding2(
-            full_edge_attr[:, 1]
-        )
+        edge_embedding = self.edge_embedding1(
+            full_edge_attr[:, 0]
+        ) + self.edge_embedding2(full_edge_attr[:, 1])
         return self.propagate(edge_index, x=x, edge_attr=edge_embedding)
 
     def message(self, x_j: Tensor, edge_attr: Tensor) -> Tensor:
@@ -60,9 +60,11 @@ class CategoricalEncoder(nn.Module):
     def __init__(self, dimensions: tuple[int, ...], emb_dim: int, *, name: str) -> None:
         super().__init__()
         self._embedding_name = f"{name}_embedding_list"
-        setattr(self, self._embedding_name, nn.ModuleList(
-            [nn.Embedding(size, emb_dim) for size in dimensions]
-        ))
+        setattr(
+            self,
+            self._embedding_name,
+            nn.ModuleList([nn.Embedding(size, emb_dim) for size in dimensions]),
+        )
         for embedding in self.embedding_list:
             nn.init.xavier_uniform_(embedding.weight)
 
@@ -85,7 +87,9 @@ class CategoricalEncoder(nn.Module):
             if indices.numel() and (
                 int(indices.min()) < 0 or int(indices.max()) >= embedding.num_embeddings
             ):
-                raise ValueError(f"categorical feature column {column} is outside its vocabulary")
+                raise ValueError(
+                    f"categorical feature column {column} is outside its vocabulary"
+                )
             result = result + embedding(indices)
         return result
 
@@ -138,11 +142,15 @@ class GaussianSmearing(nn.Module):
         self.register_buffer("offset", offset)
 
     def forward(self, distance: Tensor) -> Tensor:
-        return torch.exp(self.coeff * (distance.view(-1, 1) - self.offset.view(1, -1)).square())
+        return torch.exp(
+            self.coeff * (distance.view(-1, 1) - self.offset.view(1, -1)).square()
+        )
 
 
 class GraphMVPContinuousFilter(MessagePassing):
-    def __init__(self, hidden_dim: int, num_filters: int, num_gaussians: int, cutoff: float) -> None:
+    def __init__(
+        self, hidden_dim: int, num_filters: int, num_gaussians: int, cutoff: float
+    ) -> None:
         super().__init__(aggr="add")
         self.lin1 = nn.Linear(hidden_dim, num_filters, bias=False)
         self.lin2 = nn.Linear(num_filters, hidden_dim)
@@ -153,7 +161,9 @@ class GraphMVPContinuousFilter(MessagePassing):
         )
         self.cutoff = float(cutoff)
 
-    def forward(self, x: Tensor, edge_index: Tensor, distance: Tensor, rbf: Tensor) -> Tensor:
+    def forward(
+        self, x: Tensor, edge_index: Tensor, distance: Tensor, rbf: Tensor
+    ) -> Tensor:
         envelope = 0.5 * (torch.cos(distance * math.pi / self.cutoff) + 1.0)
         filters = self.filter_network(rbf) * envelope.view(-1, 1)
         return self.lin2(self.propagate(edge_index, x=self.lin1(x), W=filters))
@@ -163,13 +173,19 @@ class GraphMVPContinuousFilter(MessagePassing):
 
 
 class GraphMVPInteractionBlock(nn.Module):
-    def __init__(self, hidden_dim: int, num_filters: int, num_gaussians: int, cutoff: float) -> None:
+    def __init__(
+        self, hidden_dim: int, num_filters: int, num_gaussians: int, cutoff: float
+    ) -> None:
         super().__init__()
-        self.conv = GraphMVPContinuousFilter(hidden_dim, num_filters, num_gaussians, cutoff)
+        self.conv = GraphMVPContinuousFilter(
+            hidden_dim, num_filters, num_gaussians, cutoff
+        )
         self.act = ShiftedSoftplus()
         self.lin = nn.Linear(hidden_dim, hidden_dim)
 
-    def forward(self, x: Tensor, edge_index: Tensor, distance: Tensor, rbf: Tensor) -> Tensor:
+    def forward(
+        self, x: Tensor, edge_index: Tensor, distance: Tensor, rbf: Tensor
+    ) -> Tensor:
         x = self.conv(x, edge_index, distance, rbf)
         return self.lin(self.act(x))
 

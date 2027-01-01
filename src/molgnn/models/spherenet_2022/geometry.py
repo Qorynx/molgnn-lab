@@ -51,6 +51,8 @@ def compute_torsions(
     edge_index: Tensor,
     triplet_edge_index: Tensor,
     torsion_pair_index: Tensor,
+    *,
+    exact_zero: bool = False,
 ) -> Tensor:
     """Return ``[Q]`` cyclic dihedral angles ``phi`` in ``(0, 2*pi]``.
 
@@ -83,12 +85,16 @@ def compute_torsions(
     n2 = torch.linalg.cross(pos_ji_c, pos_jk_c)
 
     a = (n1 * n2).sum(dim=-1)
-    b = (torch.linalg.cross(n1, n2) * pos_ji_c).sum(dim=-1) / (
-        pos_ji_c.norm(dim=-1).clamp(min=_TORSION_EPS)
+    distance = (
+        pos_ji_c.square().sum(-1).sqrt()
+        if exact_zero
+        else pos_ji_c.norm(dim=-1).clamp(min=_TORSION_EPS)
     )
+    b = (torch.linalg.cross(n1, n2) * pos_ji_c).sum(dim=-1) / distance
 
-    magnitude = torch.hypot(a, b)
-    degenerate = magnitude < _TORSION_EPS
+    degenerate = (
+        ((a == 0) & (b == 0)) if exact_zero else torch.hypot(a, b) < _TORSION_EPS
+    )
     a_safe = torch.where(degenerate, torch.ones_like(a), a)
     b_safe = torch.where(degenerate, torch.zeros_like(b), b)
     torsion1 = torch.atan2(b_safe, a_safe)

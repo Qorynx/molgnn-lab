@@ -29,6 +29,7 @@ class PotentialNet(BaseMolecularModel):
     one homogeneous boolean per graph to make the selected branch explicit.
     """
 
+    stage_type = TypedRecurrentStage
     required_batch_fields = (
         "x",
         "potentialnet_bond_edge_index",
@@ -98,7 +99,7 @@ class PotentialNet(BaseMolecularModel):
         self.num_targets = num_targets
         self.spatial_mode = spatial_mode
 
-        self.stage1 = TypedRecurrentStage(
+        self.stage1 = self.stage_type(
             input_dim=atom_dim,
             state_dim=bond_hidden_dim,
             gather_dim=gather_dim,
@@ -107,7 +108,7 @@ class PotentialNet(BaseMolecularModel):
             message_hidden_dim=bond_message_hidden_dim,
             dropout=dropout,
         )
-        self.stage2 = TypedRecurrentStage(
+        self.stage2 = self.stage_type(
             input_dim=gather_dim,
             state_dim=spatial_hidden_dim,
             gather_dim=gather_dim,

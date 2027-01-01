@@ -32,6 +32,8 @@ _POOL_FUNCTIONS: dict[str, Callable[..., Tensor]] = {
 class GraphMVPEncoder(nn.Module):
     """Checkpoint-shaped GIN encoder for one GraphMVP feature profile."""
 
+    chirality_vocab = 4
+
     def __init__(
         self,
         *,
@@ -44,9 +46,17 @@ class GraphMVPEncoder(nn.Module):
         super().__init__()
         if feature_profile not in {"simple", "ogb_full"}:
             raise ValueError("feature_profile must be 'simple' or 'ogb_full'")
-        if isinstance(num_layers, bool) or not isinstance(num_layers, int) or num_layers < 1:
+        if (
+            isinstance(num_layers, bool)
+            or not isinstance(num_layers, int)
+            or num_layers < 1
+        ):
             raise ValueError("num_layers must be a positive integer")
-        if isinstance(hidden_dim, bool) or not isinstance(hidden_dim, int) or hidden_dim < 1:
+        if (
+            isinstance(hidden_dim, bool)
+            or not isinstance(hidden_dim, int)
+            or hidden_dim < 1
+        ):
             raise ValueError("hidden_dim must be a positive integer")
         if jk not in {"last", "concat", "sum", "max"}:
             raise ValueError("jk must be last, concat, sum, or max")
@@ -61,10 +71,12 @@ class GraphMVPEncoder(nn.Module):
         if feature_profile == "simple":
             # Names and dimensions intentionally match the official source.
             self.x_embedding1 = nn.Embedding(120, hidden_dim)
-            self.x_embedding2 = nn.Embedding(4, hidden_dim)
+            self.x_embedding2 = nn.Embedding(self.chirality_vocab, hidden_dim)
             nn.init.xavier_uniform_(self.x_embedding1.weight)
             nn.init.xavier_uniform_(self.x_embedding2.weight)
-            self.gnns = nn.ModuleList(SimpleGINConv(hidden_dim) for _ in range(num_layers))
+            self.gnns = nn.ModuleList(
+                SimpleGINConv(hidden_dim) for _ in range(num_layers)
+            )
         else:
             self.atom_encoder = OGBAtomEncoder(hidden_dim)
             self.gnns = nn.ModuleList(OGBGINConv(hidden_dim) for _ in range(num_layers))
@@ -74,25 +86,64 @@ class GraphMVPEncoder(nn.Module):
 
     @property
     def output_dim(self) -> int:
-        return self.hidden_dim * (self.num_layers + 1) if self.JK == "concat" else self.hidden_dim
+        return (
+            self.hidden_dim * (self.num_layers + 1)
+            if self.JK == "concat"
+            else self.hidden_dim
+        )
 
-    def forward(self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor) -> Tensor:
+    def forward(
+        self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor
+    ) -> Tensor:
         if self.feature_profile == "simple":
-            if atom_attr.ndim != 2 or atom_attr.shape[1] != 2 or atom_attr.dtype != torch.long:
-                raise ValueError("simple GraphMVP atom attributes must have shape [N, 2] and dtype long")
-            if bond_attr.shape != (edge_index.shape[1], 2) or bond_attr.dtype != torch.long:
-                raise ValueError("simple GraphMVP bond attributes must have shape [E, 2] and dtype long")
-            if atom_attr.numel() and (atom_attr[:, 0].min() < 0 or atom_attr[:, 0].max() >= 120 or atom_attr[:, 1].min() < 0 or atom_attr[:, 1].max() >= 4):
-                raise ValueError("simple GraphMVP atom indices are outside their vocabulary")
+            if (
+                atom_attr.ndim != 2
+                or atom_attr.shape[1] != 2
+                or atom_attr.dtype != torch.long
+            ):
+                raise ValueError(
+                    "simple GraphMVP atom attributes must have shape [N, 2] and dtype long"
+                )
+            if (
+                bond_attr.shape != (edge_index.shape[1], 2)
+                or bond_attr.dtype != torch.long
+            ):
+                raise ValueError(
+                    "simple GraphMVP bond attributes must have shape [E, 2] and dtype long"
+                )
+            if atom_attr.numel() and (
+                atom_attr[:, 0].min() < 0
+                or atom_attr[:, 0].max() >= 120
+                or atom_attr[:, 1].min() < 0
+                or atom_attr[:, 1].max() >= self.chirality_vocab
+            ):
+                raise ValueError(
+                    "simple GraphMVP atom indices are outside their vocabulary"
+                )
             h = self.x_embedding1(atom_attr[:, 0]) + self.x_embedding2(atom_attr[:, 1])
         else:
-            if atom_attr.ndim != 2 or atom_attr.shape[1] != 9 or atom_attr.dtype != torch.long:
-                raise ValueError("ogb_full GraphMVP atom attributes must have shape [N, 9] and dtype long")
-            if bond_attr.shape != (edge_index.shape[1], 3) or bond_attr.dtype != torch.long:
-                raise ValueError("ogb_full GraphMVP bond attributes must have shape [E, 3] and dtype long")
+            if (
+                atom_attr.ndim != 2
+                or atom_attr.shape[1] != 9
+                or atom_attr.dtype != torch.long
+            ):
+                raise ValueError(
+                    "ogb_full GraphMVP atom attributes must have shape [N, 9] and dtype long"
+                )
+            if (
+                bond_attr.shape != (edge_index.shape[1], 3)
+                or bond_attr.dtype != torch.long
+            ):
+                raise ValueError(
+                    "ogb_full GraphMVP bond attributes must have shape [E, 3] and dtype long"
+                )
             h = self.atom_encoder(atom_attr)
 
-        if edge_index.ndim != 2 or edge_index.shape[0] != 2 or edge_index.dtype != torch.long:
+        if (
+            edge_index.ndim != 2
+            or edge_index.shape[0] != 2
+            or edge_index.dtype != torch.long
+        ):
             raise ValueError("edge_index must have shape [2, E] and dtype long")
         h_list = [h]
         for layer, convolution in enumerate(self.gnns):
@@ -113,9 +164,16 @@ class GraphMVPEncoder(nn.Module):
         return stacked.max(dim=0).values
 
 
+class SourceGraphMVPEncoder(GraphMVPEncoder):
+    """Three chiral embeddings in the simple GIN release."""
+
+    chirality_vocab = 3
+
+
 class GraphMVP(BaseMolecularModel):
     """Graph-level GraphMVP predictor for 2-D downstream fine-tuning."""
 
+    encoder_class = GraphMVPEncoder
     required_batch_fields = (
         "edge_index",
         "graphmvp_simple_atom_attr",
@@ -141,13 +199,17 @@ class GraphMVP(BaseMolecularModel):
     ) -> None:
         super().__init__()
         del atom_dim, bond_dim
-        if isinstance(num_targets, bool) or not isinstance(num_targets, int) or num_targets < 1:
+        if (
+            isinstance(num_targets, bool)
+            or not isinstance(num_targets, int)
+            or num_targets < 1
+        ):
             raise ValueError("num_targets must be a positive integer")
         if pooling not in _POOL_FUNCTIONS:
             raise ValueError("pooling must be mean, add, or max")
         self.num_targets = num_targets
         self.feature_profile = feature_profile
-        self.encoder = GraphMVPEncoder(
+        self.encoder = self.encoder_class(
             feature_profile=feature_profile,
             num_layers=num_layers,
             hidden_dim=hidden_dim,
@@ -168,27 +230,29 @@ class GraphMVP(BaseMolecularModel):
             self.initialization = "pretrained"
 
     def forward(self, batch: Batch) -> Tensor:
-        values = tuple(getattr(batch, name, None) for name in self.required_batch_fields)
+        values = tuple(
+            getattr(batch, name, None) for name in self.required_batch_fields
+        )
         if not all(isinstance(value, Tensor) for value in values):
             raise ValueError("batch is missing GraphMVP tensors")
-        edge_index = values[0]
-        simple_atom, simple_bond = values[1], values[2]
-        ogb_atom, ogb_bond = values[3], values[4]
-        graph_batch = values[5]
+        edge_index = batch.edge_index
+        graph_batch = batch.batch
         assert isinstance(edge_index, Tensor)
-        assert isinstance(simple_atom, Tensor) and isinstance(simple_bond, Tensor)
-        assert isinstance(ogb_atom, Tensor) and isinstance(ogb_bond, Tensor)
         assert isinstance(graph_batch, Tensor)
-        node_count = simple_atom.shape[0] if self.feature_profile == "simple" else ogb_atom.shape[0]
+        if self.feature_profile == "simple":
+            atoms, bonds = (
+                batch.graphmvp_simple_atom_attr,
+                batch.graphmvp_simple_bond_attr,
+            )
+        else:
+            atoms, bonds = batch.graphmvp_ogb_atom_attr, batch.graphmvp_ogb_bond_attr
+        node_count = atoms.size(0)
         if graph_batch.shape != (node_count,) or graph_batch.dtype != torch.long:
             raise ValueError("batch.batch must assign every GraphMVP atom")
         num_graphs = validate_batched_molecular_graph(
             edge_index, graph_batch, num_nodes=node_count, device=graph_batch.device
         )
-        if self.feature_profile == "simple":
-            node_repr = self.encoder(simple_atom, edge_index, simple_bond)
-        else:
-            node_repr = self.encoder(ogb_atom, edge_index, ogb_bond)
+        node_repr = self.encoder(atoms, edge_index, bonds)
         pooled = self.pool(node_repr, graph_batch, size=num_graphs)
         return self.graph_pred_linear(pooled)
 
@@ -210,7 +274,9 @@ class GraphMVPSchNetEncoder(nn.Module):
         if readout not in {"mean", "add"}:
             raise ValueError("readout must be mean or add")
         if cutoff <= 0 or num_gaussians < 2:
-            raise ValueError("cutoff must be positive and num_gaussians must be at least 2")
+            raise ValueError(
+                "cutoff must be positive and num_gaussians must be at least 2"
+            )
         self.hidden_dim = hidden_dim
         self.cutoff = float(cutoff)
         self.readout = readout
@@ -234,11 +300,15 @@ class GraphMVPSchNetEncoder(nn.Module):
         if atomic_number_index.ndim != 1 or atomic_number_index.dtype != torch.long:
             raise ValueError("GraphMVP SchNet expects zero-based atomic indices [N]")
         if pos.shape != (atomic_number_index.shape[0], 3) or pos.dtype != torch.float32:
-            raise ValueError("GraphMVP SchNet pos must have shape [N, 3] and float32 dtype")
+            raise ValueError(
+                "GraphMVP SchNet pos must have shape [N, 3] and float32 dtype"
+            )
         batch = torch.zeros_like(atomic_number_index) if batch is None else batch
         if batch.shape != atomic_number_index.shape or batch.dtype != torch.long:
             raise ValueError("GraphMVP SchNet batch must assign each atom")
-        if atomic_number_index.numel() and (atomic_number_index.min() < 0 or atomic_number_index.max() >= 119):
+        if atomic_number_index.numel() and (
+            atomic_number_index.min() < 0 or atomic_number_index.max() >= 119
+        ):
             raise ValueError("GraphMVP SchNet atomic index is outside 0..118")
         if edge_index is None:
             edge_index = _radius_edges(pos, batch, self.cutoff)

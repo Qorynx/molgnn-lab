@@ -140,18 +140,14 @@ class DGTLayer(nn.Module):
         self.ff_dropout2_e = nn.Dropout(p=dropout)
 
         # Atom stream.
-        self.self_attn_n = DGTAttention(
-            dim_h, num_heads, attn_dropout=attn_dropout
-        )
+        self.self_attn_n = DGTAttention(dim_h, num_heads, attn_dropout=attn_dropout)
         self.norm1_n = nn.BatchNorm1d(dim_h)
         self.ff_linear1_n = nn.Linear(dim_h, dim_h * 2)
         self.ff_linear2_n = nn.Linear(dim_h * 2, dim_h)
         self.norm2_n = nn.BatchNorm1d(dim_h)
 
         # Bond stream (identical structure, separate weights).
-        self.self_attn_e = DGTAttention(
-            dim_h, num_heads, attn_dropout=attn_dropout
-        )
+        self.self_attn_e = DGTAttention(dim_h, num_heads, attn_dropout=attn_dropout)
         self.norm1_e = nn.BatchNorm1d(dim_h)
         self.ff_linear1_e = nn.Linear(dim_h, dim_h * 2)
         self.ff_linear2_e = nn.Linear(dim_h * 2, dim_h)
@@ -171,11 +167,19 @@ class DGTLayer(nn.Module):
         if x.shape[0] == 0:
             return x
         if x.shape[0] == 1 and norm.training:
-            return (x - norm.running_mean) / torch.sqrt(norm.running_var + norm.eps)
+            return nn.functional.batch_norm(
+                x,
+                norm.running_mean,
+                norm.running_var,
+                norm.weight,
+                norm.bias,
+                training=False,
+                eps=norm.eps,
+            )
         return norm(x)
 
     def forward(self, batch):
-        # --- Atom stream ---
+        # Atom stream
         h_n = batch.x
         h_n_in = h_n
         h_n_dense, _ = to_dense_batch(h_n, batch.batch)
@@ -192,7 +196,7 @@ class DGTLayer(nn.Module):
         h_n = self._apply_norm(self.norm2_n, h_n)
         batch.x = h_n
 
-        # --- Bond stream ---
+        # Bond stream
         h_e = batch.e
         if h_e.numel() == 0:
             # No undirected bonds (single atoms): keep the empty state and

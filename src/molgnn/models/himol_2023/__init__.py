@@ -4,6 +4,7 @@ from .checkpoint import HiMolCheckpointError, load_himol_encoder
 from .layers import HiMolEncoder, HiMolGINConv
 from .model import HiMol
 from .pretraining import HiMolPretrainer, HiMolPretrainingLoss
+from .source_pretraining import SourceHiMolPretrainer
 
 __all__ = [
     "HiMol",
@@ -12,5 +13,6 @@ __all__ = [
     "HiMolGINConv",
     "HiMolPretrainer",
     "HiMolPretrainingLoss",
+    "SourceHiMolPretrainer",
     "load_himol_encoder",
 ]

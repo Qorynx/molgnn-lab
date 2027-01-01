@@ -28,7 +28,7 @@ from .layers import (
     EquivariantLayerNorm,
     EquivariantLinear,
 )
-from .radial import GaussianRadialBasis
+from .radial import GaussianRadialBasis, OCPSphericalBessel
 
 
 class EquiformerCore(BaseMolecularModel):
@@ -60,6 +60,7 @@ class EquiformerCore(BaseMolecularModel):
         max_atomic_number: int = EQUIFORMER_MAX_ATOMIC_NUMBER,
         average_degree: float = EQUIFORMER_AVG_DEGREE,
         average_num_nodes: float = EQUIFORMER_AVG_NUM_NODES,
+        qm9_basis: str | None = None,
     ) -> None:
         super().__init__()
         for value, name in (
@@ -79,13 +80,20 @@ class EquiformerCore(BaseMolecularModel):
             (max_atomic_number, "max_atomic_number"),
         ):
             _positive_int(value, name)
-        if not isinstance(attention_dropout, (float, int)) or not 0.0 <= attention_dropout < 1.0:
+        if (
+            not isinstance(attention_dropout, (float, int))
+            or not 0.0 <= attention_dropout < 1.0
+        ):
             raise ValueError("attention_dropout must be in [0, 1)")
         for value, name in (
             (average_degree, "average_degree"),
             (average_num_nodes, "average_num_nodes"),
         ):
-            if not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0.0:
+            if (
+                not isinstance(value, (float, int))
+                or not math.isfinite(value)
+                or value <= 0.0
+            ):
                 raise ValueError(f"{name} must be a finite positive number")
 
         self.num_targets = num_targets
@@ -110,8 +118,22 @@ class EquiformerCore(BaseMolecularModel):
 
         # A learned scalar lookup is equivalent to the source's one-hot scalar
         # linear map, while allowing element types beyond QM9's H/C/N/O/F.
-        self.atom_embedding = nn.Embedding(max_atomic_number + 1, scalar_channels)
-        self.rbf = GaussianRadialBasis(num_radial, self.cutoff)
+        self.qm9 = qm9_basis is not None
+        if self.qm9:
+            self.register_buffer(
+                "element_types", torch.tensor([-1, 0, -1, -1, -1, -1, 1, 2, 3, 4])
+            )
+            self.atom_embedding = EquivariantLinear("5x0e", self.irreps_node)
+            with torch.no_grad():
+                self.atom_embedding.tp.tp.weight.mul_(math.sqrt(5.0))
+        else:
+            self.atom_embedding = nn.Embedding(max_atomic_number + 1, scalar_channels)
+        if qm9_basis == "bessel":
+            self.rbf = OCPSphericalBessel(num_radial, self.cutoff)
+        else:
+            self.rbf = GaussianRadialBasis(
+                num_radial, self.cutoff, pi=3.14159 if self.qm9 else math.pi
+            )
         radial_channels = (num_radial, radial_hidden_dim, radial_hidden_dim)
         self.edge_degree_embedding = EdgeDegreeEmbedding(
             self.irreps_node,
@@ -137,6 +159,11 @@ class EquiformerCore(BaseMolecularModel):
                 )
             )
         self.blocks = nn.ModuleList(blocks)
+        if self.qm9:
+            self.edge_degree_embedding.dtp.use_legacy_wigner_phase()
+            for block in self.blocks:
+                block.attention.message.dtp.use_legacy_wigner_phase()
+                block.attention.value.dtp.use_legacy_wigner_phase()
         self.final_norm = EquivariantLayerNorm(self.irreps_feature)
         self.head_first = EquivariantLinear(self.irreps_feature, self.irreps_feature)
         self.head_activation = e3nn_nn.Activation(
@@ -149,8 +176,21 @@ class EquiformerCore(BaseMolecularModel):
         )
         self.apply(_initialize_source_linear_layers)
 
+    def _embed(self, numbers: Tensor) -> Tensor:
+        if self.qm9:
+            ids = self.element_types[numbers]
+            if torch.any(ids < 0):
+                raise ValueError("Equiformer QM9 requires H, C, N, O or F")
+            return self.atom_embedding(torch.nn.functional.one_hot(ids, 5).float())
+        scalar = self.atom_embedding(numbers)
+        return torch.nn.functional.pad(
+            scalar, (0, self.irreps_node.dim - scalar.size(-1))
+        )
+
     def forward(self, batch: Batch) -> Tensor:
-        atomic_number, pos, edge_index, graph_batch, num_graphs = self._validate_batch(batch)
+        atomic_number, pos, edge_index, graph_batch, num_graphs = self._validate_batch(
+            batch
+        )
         source, target = edge_index
         edge_vectors = pos[source] - pos[target]
         distances = torch.linalg.vector_norm(edge_vectors, dim=-1)
@@ -162,14 +202,7 @@ class EquiformerCore(BaseMolecularModel):
         )
         edge_scalars = self.rbf(distances)
 
-        scalar = self.atom_embedding(atomic_number)
-        node_features = torch.cat(
-            (
-                scalar,
-                scalar.new_zeros((scalar.shape[0], self.irreps_node.dim - scalar.shape[1])),
-            ),
-            dim=-1,
-        )
+        node_features = self._embed(atomic_number)
         node_features = node_features + self.edge_degree_embedding(
             node_features,
             source,
@@ -201,10 +234,14 @@ class EquiformerCore(BaseMolecularModel):
     def _validate_batch(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        values = tuple(getattr(batch, field, None) for field in self.required_batch_fields)
+        values = tuple(
+            getattr(batch, field, None) for field in self.required_batch_fields
+        )
         if not all(isinstance(value, Tensor) for value in values):
             raise ValueError(
-                "batch must provide " + ", ".join(self.required_batch_fields) + " tensors"
+                "batch must provide "
+                + ", ".join(self.required_batch_fields)
+                + " tensors"
             )
         atomic_number, pos, edge_index, graph_batch = values
         assert isinstance(atomic_number, Tensor)
@@ -212,16 +249,26 @@ class EquiformerCore(BaseMolecularModel):
         assert isinstance(edge_index, Tensor)
         assert isinstance(graph_batch, Tensor)
         node_count = atomic_number.shape[0] if atomic_number.ndim == 1 else -1
-        if atomic_number.ndim != 1 or node_count < 1 or atomic_number.dtype != torch.long:
-            raise ValueError("batch.atomic_number must have shape [N] and dtype torch.long")
+        if (
+            atomic_number.ndim != 1
+            or node_count < 1
+            or atomic_number.dtype != torch.long
+        ):
+            raise ValueError(
+                "batch.atomic_number must have shape [N] and dtype torch.long"
+            )
         if atomic_number.min() < 1 or atomic_number.max() > self.max_atomic_number:
-            raise ValueError("batch.atomic_number contains a value outside the configured vocabulary")
+            raise ValueError(
+                "batch.atomic_number contains a value outside the configured vocabulary"
+            )
         if pos.shape != (node_count, 3) or pos.dtype != torch.float32:
             raise ValueError("batch.pos must have shape [N, 3] and dtype torch.float32")
         if not bool(torch.isfinite(pos).all()):
             raise ValueError("batch.pos must contain only finite values")
         if any(value.device != pos.device for value in values):
-            raise ValueError("all Equiformer batch tensors must share the position device")
+            raise ValueError(
+                "all Equiformer batch tensors must share the position device"
+            )
         num_graphs = validate_batched_molecular_graph(
             edge_index,
             graph_batch,
@@ -240,18 +287,26 @@ class EquiformerCore(BaseMolecularModel):
         node_count = pos.shape[0]
         encoded = source * node_count + target
         if torch.unique(encoded).numel() != encoded.numel():
-            raise ValueError("batch.equiformer_edge_index must not contain duplicate edges")
+            raise ValueError(
+                "batch.equiformer_edge_index must not contain duplicate edges"
+            )
         reverse = target * node_count + source
         if not bool(torch.isin(reverse, encoded).all()):
-            raise ValueError("batch.equiformer_edge_index must contain reciprocal radius edges")
+            raise ValueError(
+                "batch.equiformer_edge_index must contain reciprocal radius edges"
+            )
         incoming = torch.bincount(target, minlength=node_count)
         if bool((incoming > self.max_neighbors).any()):
-            raise ValueError("batch.equiformer_edge_index exceeds the maximum incoming-neighbor cap")
+            raise ValueError(
+                "batch.equiformer_edge_index exceeds the maximum incoming-neighbor cap"
+            )
         distances = torch.linalg.vector_norm(pos[source] - pos[target], dim=-1)
         if bool((distances <= EQUIFORMER_EPS).any()):
             raise ValueError("batch.equiformer_edge_index contains coincident atoms")
         if bool((distances >= self.cutoff).any()):
-            raise ValueError("batch.equiformer_edge_index contains an edge outside the strict cutoff")
+            raise ValueError(
+                "batch.equiformer_edge_index contains an edge outside the strict cutoff"
+            )
 
 
 def _positive_int(value: int, field: str) -> None:

@@ -56,8 +56,12 @@ def add_graphormer_inputs(data: MolecularData) -> MolecularData:
 
     transformed = data.clone()
     transformed.graphormer_x = categorical_x
-    transformed.graphormer_in_degree = torch.bincount(edge_index[1], minlength=node_count)
-    transformed.graphormer_out_degree = torch.bincount(edge_index[0], minlength=node_count)
+    transformed.graphormer_in_degree = torch.bincount(
+        edge_index[1], minlength=node_count
+    )
+    transformed.graphormer_out_degree = torch.bincount(
+        edge_index[0], minlength=node_count
+    )
     transformed.graphormer_pair_index = pair_index
     transformed.graphormer_spatial_pos = spatial_pos
     transformed.graphormer_path_index = _index_tensor(path_index, x.device)
@@ -95,15 +99,21 @@ def _validate_canonical_graph(
         or edge_attr.device != x.device
         or not torch.isfinite(edge_attr).all()
     ):
-        raise TransformError(f"sample {sample} must provide canonical float32 edge_attr")
+        raise TransformError(
+            f"sample {sample} must provide canonical float32 edge_attr"
+        )
     if edge_index.shape[1]:
         if edge_index.min() < 0 or edge_index.max() >= x.shape[0]:
             raise TransformError(f"sample {sample} edge_index contains an invalid node")
         if bool((edge_index[0] == edge_index[1]).any()):
-            raise TransformError(f"sample {sample} edge_index must not contain self-loops")
+            raise TransformError(
+                f"sample {sample} edge_index must not contain self-loops"
+            )
         pairs = edge_index[0] * x.shape[0] + edge_index[1]
         if torch.unique(pairs).numel() != edge_index.shape[1]:
-            raise TransformError(f"sample {sample} edge_index must not contain duplicate edges")
+            raise TransformError(
+                f"sample {sample} edge_index must not contain duplicate edges"
+            )
         reverse_pairs = edge_index[1] * x.shape[0] + edge_index[0]
         sorted_pairs, permutation = torch.sort(pairs)
         reverse_positions = torch.searchsorted(sorted_pairs, reverse_pairs)
@@ -112,10 +122,14 @@ def _validate_canonical_graph(
             == reverse_pairs
         )
         if not bool(matches_reverse.all()):
-            raise TransformError(f"sample {sample} edge_index must contain reciprocal edges")
+            raise TransformError(
+                f"sample {sample} edge_index must contain reciprocal edges"
+            )
         reverse_edges = permutation[reverse_positions]
         if not torch.equal(edge_attr, edge_attr[reverse_edges]):
-            raise TransformError(f"sample {sample} reciprocal edges must have matching edge_attr")
+            raise TransformError(
+                f"sample {sample} reciprocal edges must have matching edge_attr"
+            )
 
 
 def _categorical_features(
@@ -130,7 +144,9 @@ def _categorical_features(
         block = values[:, offset : offset + width]
         if width == 1:
             if not bool(((block == 0) | (block == 1)).all()):
-                raise TransformError(f"sample {sample} binary {kind} features must be 0/1")
+                raise TransformError(
+                    f"sample {sample} binary {kind} features must be 0/1"
+                )
             columns.append(block[:, 0].to(dtype=torch.long))
         else:
             if not bool(((block == 0) | (block == 1)).all()) or not bool(
@@ -186,7 +202,9 @@ def _shortest_path_records(
             while current != source:
                 edge_feature = parent_edge[current]
                 if edge_feature is None:
-                    raise AssertionError("reachable node is missing a shortest-path edge")
+                    raise AssertionError(
+                        "reachable node is missing a shortest-path edge"
+                    )
                 reverse_edges.append(edge_feature)
                 current = parent[current]
             for step, edge_feature in enumerate(reversed(reverse_edges)):

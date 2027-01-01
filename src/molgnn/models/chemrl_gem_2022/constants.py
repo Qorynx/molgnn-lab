@@ -38,7 +38,7 @@ BOND_LENGTH_CENTERS = torch.arange(0.0, 2.0, 0.1, dtype=torch.float32)
 BOND_ANGLE_CENTERS = torch.arange(0.0, math.pi, 0.1, dtype=torch.float32)
 RBF_GAMMA = 10.0
 
-# Explicit maps preserve the old RDKit enum ordering used by CompoundKit.
+# CompoundKit's historical RDKit enum order.
 _CHIRAL = {
     rdchem.ChiralType.CHI_UNSPECIFIED: 0,
     rdchem.ChiralType.CHI_TETRAHEDRAL_CW: 1,
@@ -136,11 +136,11 @@ def self_loop_id(name: str) -> int:
 
 
 __all__ = [
+    "ATOMIC_DISTANCE_CUTOFF",
     "ATOM_EMBED_SIZES",
     "ATOM_FEATURE_NAMES",
     "ATOM_MASK_RATIO",
     "ATOM_VOCAB_SIZES",
-    "ATOMIC_DISTANCE_CUTOFF",
     "BOND_ANGLE_CENTERS",
     "BOND_EMBED_SIZES",
     "BOND_FEATURE_NAMES",
@@ -156,4 +156,3 @@ __all__ = [
     "legacy_category_id",
     "self_loop_id",
 ]
-

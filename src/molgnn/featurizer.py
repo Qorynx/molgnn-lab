@@ -87,7 +87,9 @@ CANONICAL_FEATURE_SCHEMA_V1 = FeatureSchema(
 )
 
 
-def one_hot_with_unknown(value: _CategoryT, vocabulary: Sequence[_CategoryT]) -> tuple[float, ...]:
+def one_hot_with_unknown(
+    value: _CategoryT, vocabulary: Sequence[_CategoryT]
+) -> tuple[float, ...]:
     """Encode ``value`` with a deterministic final bucket for unknown values."""
 
     index = vocabulary.index(value) if value in vocabulary else len(vocabulary)
@@ -109,7 +111,9 @@ def atom_features(atom: Chem.Atom) -> Tensor:
     ]
     features = torch.tensor(values, dtype=torch.float32)
     if features.shape != (CANONICAL_FEATURE_SCHEMA_V1.atom_dim,):
-        raise AssertionError("atom feature dimension does not match the canonical schema")
+        raise AssertionError(
+            "atom feature dimension does not match the canonical schema"
+        )
     return features
 
 
@@ -124,7 +128,9 @@ def bond_features(bond: Chem.Bond) -> Tensor:
     ]
     features = torch.tensor(values, dtype=torch.float32)
     if features.shape != (CANONICAL_FEATURE_SCHEMA_V1.bond_dim,):
-        raise AssertionError("bond feature dimension does not match the canonical schema")
+        raise AssertionError(
+            "bond feature dimension does not match the canonical schema"
+        )
     return features
 
 
@@ -179,7 +185,9 @@ def featurize_mol(
         edge_attr = torch.stack(edge_vectors, dim=0)
     else:
         edge_index = torch.empty((2, 0), dtype=torch.long)
-        edge_attr = torch.empty((0, CANONICAL_FEATURE_SCHEMA_V1.bond_dim), dtype=torch.float32)
+        edge_attr = torch.empty(
+            (0, CANONICAL_FEATURE_SCHEMA_V1.bond_dim), dtype=torch.float32
+        )
 
     y = _target_tensor(targets, name="targets")
     y_mask = _mask_tensor(target_mask, num_targets=y.shape[1])
@@ -188,9 +196,13 @@ def featurize_mol(
     y = torch.where(y_mask, y, torch.zeros_like(y))
 
     if x.shape[1] != CANONICAL_FEATURE_SCHEMA_V1.atom_dim:
-        raise AssertionError("atom matrix dimension does not match the canonical schema")
+        raise AssertionError(
+            "atom matrix dimension does not match the canonical schema"
+        )
     if edge_attr.shape[1] != CANONICAL_FEATURE_SCHEMA_V1.bond_dim:
-        raise AssertionError("bond matrix dimension does not match the canonical schema")
+        raise AssertionError(
+            "bond matrix dimension does not match the canonical schema"
+        )
 
     data = MolecularData(
         x=x,

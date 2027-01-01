@@ -72,12 +72,15 @@ def sample_position_noise(
         raise ValueError("sigma must be positive")
     if centering not in {"source_raw", "paper_centered"}:
         raise ValueError("centering must be source_raw or paper_centered")
-    noise = torch.randn(
-        pos.shape,
-        dtype=pos.dtype,
-        device=pos.device,
-        generator=generator,
-    ) * sigma
+    noise = (
+        torch.randn(
+            pos.shape,
+            dtype=pos.dtype,
+            device=pos.device,
+            generator=generator,
+        )
+        * sigma
+    )
     if centering == "paper_centered":
         graph_count = int(graph_batch.max().item()) + 1
         graph_mean = scatter(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import torch
@@ -68,7 +69,9 @@ class TorchMDETEncoder(nn.Module):
         if distance_influence not in {"keys", "values", "both", "none"}:
             raise ValueError("unsupported distance_influence")
         if vector_layer_norm not in {None, "whitened", "whitened_source"}:
-            raise ValueError("vector_layer_norm must be None, 'whitened' or 'whitened_source'")
+            raise ValueError(
+                "vector_layer_norm must be None, 'whitened' or 'whitened_source'"
+            )
 
         self.hidden_channels = hidden_channels
         self.num_layers = num_layers
@@ -79,6 +82,7 @@ class TorchMDETEncoder(nn.Module):
         self.max_z = max_atomic_number + 1
         self.max_num_neighbors = max_num_neighbors
         self.distance_influence = distance_influence
+        self.trainable_rbf = trainable_rbf
         self.vector_layer_norm = vector_layer_norm
 
         # Module names intentionally follow the released TorchMD-ET state dict.
@@ -113,7 +117,10 @@ class TorchMDETEncoder(nn.Module):
         )
         self.out_norm = nn.LayerNorm(hidden_channels)
         self.out_norm_vec = (
-            EquivariantLayerNorm(hidden_channels, source_compatible=vector_layer_norm == "whitened_source")
+            EquivariantLayerNorm(
+                hidden_channels,
+                source_compatible=vector_layer_norm == "whitened_source",
+            )
             if vector_layer_norm in {"whitened", "whitened_source"}
             else None
         )
@@ -161,9 +168,7 @@ class TorchMDETEncoder(nn.Module):
             nonzero_distance = distances[non_self]
             if bool((nonzero_distance <= 1.0e-8).any()):
                 raise ValueError("PVD graph contains coincident distinct atoms")
-            directions[non_self] = (
-                edge_vec[non_self] / nonzero_distance.unsqueeze(-1)
-            )
+            directions[non_self] = edge_vec[non_self] / nonzero_distance.unsqueeze(-1)
         edge_attr = self.distance_expansion(distances)
         if self.neighbor_embedding is not None:
             x = self.neighbor_embedding(
@@ -184,6 +189,15 @@ class TorchMDETEncoder(nn.Module):
 
 class PVDTorchMDET(BaseMolecularModel):
     """Graph predictor backed by the released denoising TorchMD-ET encoder."""
+
+    @staticmethod
+    def resolve_pretrained_checkpoint(parameters: Mapping[str, object]) -> Path | None:
+        from .checkpoint import resolve_pvd_checkpoint
+
+        return resolve_pvd_checkpoint(
+            variant=str(parameters.get("pretrained_variant", "none")),
+            checkpoint_path=parameters.get("pretrained_checkpoint"),
+        )[0]
 
     required_batch_fields = (
         "atomic_number",
@@ -216,7 +230,11 @@ class PVDTorchMDET(BaseMolecularModel):
     ) -> None:
         super().__init__()
         del atom_dim, bond_dim
-        if isinstance(num_targets, bool) or not isinstance(num_targets, int) or num_targets < 1:
+        if (
+            isinstance(num_targets, bool)
+            or not isinstance(num_targets, int)
+            or num_targets < 1
+        ):
             raise ValueError("num_targets must be a positive integer")
         if readout not in {"sum", "mean"}:
             raise ValueError("readout must be sum or mean")
@@ -270,7 +288,9 @@ class PVDTorchMDET(BaseMolecularModel):
     def _validated_inputs(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        values = tuple(getattr(batch, field, None) for field in self.required_batch_fields)
+        values = tuple(
+            getattr(batch, field, None) for field in self.required_batch_fields
+        )
         if not all(isinstance(value, Tensor) for value in values):
             raise ValueError("batch is missing PVD TorchMD-ET tensors")
         atomic_number, pos, edge_index, graph_batch = values
@@ -300,13 +320,15 @@ class PVDTorchMDET(BaseMolecularModel):
             torch.sort(self_nodes).values,
             torch.arange(atomic_number.shape[0], device=atomic_number.device),
         ):
-            raise ValueError("pvd_edge_index must contain exactly one self-loop per atom")
+            raise ValueError(
+                "pvd_edge_index must contain exactly one self-loop per atom"
+            )
         return atomic_number, pos, edge_index, graph_batch, num_graphs
 
-    def encode_batch(
-        self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, int]:
-        atomic_number, pos, edge_index, graph_batch, num_graphs = self._validated_inputs(batch)
+    def encode_batch(self, batch: Batch) -> tuple[Tensor, Tensor, Tensor, int]:
+        atomic_number, pos, edge_index, graph_batch, num_graphs = (
+            self._validated_inputs(batch)
+        )
         scalar, vector = self.encoder(atomic_number, pos, edge_index)
         return scalar, vector, graph_batch, num_graphs
 

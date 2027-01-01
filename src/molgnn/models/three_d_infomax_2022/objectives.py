@@ -20,6 +20,8 @@ implementations are provided:
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
@@ -30,18 +32,23 @@ class NTXentMultiplePositives(nn.Module):
 
     def __init__(self, tau: float = 0.1, norm: bool = True) -> None:
         super().__init__()
-        if tau <= 0:
+        if not math.isfinite(tau) or tau <= 0:
             raise ValueError("tau must be positive")
         self.tau = tau
         self.norm = norm
 
     def forward(self, z1: Tensor, z2: Tensor) -> Tensor:
         batch_size, metric_dim = z1.size()
-        if z2.shape[0] % batch_size != 0:
-            raise ValueError("z2 rows must be batch_size * num_conformers")
         if batch_size < 2:
             raise ValueError("the contrastive batch requires at least two molecules")
-        z2 = z2.view(batch_size, -1, metric_dim)  # [B, C, D]
+        if (
+            z2.ndim != 2
+            or not len(z2)
+            or z2.shape[1] != metric_dim
+            or z2.shape[0] % batch_size != 0
+        ):
+            raise ValueError("z2 rows must be batch_size * num_conformers")
+        z2 = z2.reshape(batch_size, -1, metric_dim)
 
         sim_matrix = torch.einsum("ik,juk->iju", z1, z2)
         if self.norm:
@@ -72,32 +79,46 @@ def multi_positive_infomax_loss(
     :class:`NTXentMultiplePositives`.
     """
 
+    if not math.isfinite(tau) or tau <= 0:
+        raise ValueError("tau must be positive")
+    if z2d.ndim != 2 or z3d.ndim != 2 or z2d.size(1) != z3d.size(1):
+        raise ValueError(
+            "PNA and Net3D embeddings must have matching feature dimensions"
+        )
+    if (
+        conformer_owner.ndim != 1
+        or conformer_owner.dtype != torch.long
+        or not conformer_owner.numel()
+    ):
+        raise ValueError("conformer_owner must be a nonempty vector of long indices")
     num_molecules = z2d.shape[0]
     if num_molecules < 2:
         raise ValueError("the contrastive batch requires at least two molecules")
     if z3d.shape[0] != conformer_owner.shape[0]:
         raise ValueError("z3d rows and conformer_owner entries must align")
-    if int(conformer_owner.min().item()) < 0 or int(conformer_owner.max().item()) >= num_molecules:
+    if (
+        int(conformer_owner.min().item()) < 0
+        or int(conformer_owner.max().item()) >= num_molecules
+    ):
         raise ValueError("conformer_owner references an unknown molecule")
 
-    similarity = F.cosine_similarity(
-        z2d.unsqueeze(1), z3d.unsqueeze(0), dim=-1
-    ) / tau  # [B, T]
+    similarity = (
+        F.cosine_similarity(z2d.unsqueeze(1), z3d.unsqueeze(0), dim=-1) / tau
+    )  # [B, T]
     owner = conformer_owner.to(z2d.device)
     molecule_index = torch.arange(num_molecules, device=z2d.device).unsqueeze(1)
     positive_mask = owner.unsqueeze(0) == molecule_index
     negative_mask = ~positive_mask
 
-    if not bool(positive_mask.any()) or not bool(negative_mask.any()):
+    if not positive_mask.any(dim=1).all() or not negative_mask.any(dim=1).all():
         raise ValueError("each molecule needs at least one positive and one negative")
-
-    max_value = similarity.detach().max()
-    exponentiated = torch.exp(similarity - max_value)
-    positive_sum = (exponentiated * positive_mask).sum(dim=1)
-    negative_sum = (exponentiated * negative_mask).sum(dim=1)
-    # logsumexp form: log(sum_neg) - log(sum_pos), shifted back consistently.
-    loss = (torch.log(negative_sum) - torch.log(positive_sum)).mean()
-    return loss
+    positives = torch.logsumexp(
+        similarity.masked_fill(negative_mask, -torch.inf), dim=1
+    )
+    negatives = torch.logsumexp(
+        similarity.masked_fill(positive_mask, -torch.inf), dim=1
+    )
+    return (negatives - positives).mean()
 
 
 __all__ = ["NTXentMultiplePositives", "multi_positive_infomax_loss"]

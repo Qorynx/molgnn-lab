@@ -1663,9 +1663,12 @@ def test_pvd_denoising_rebuilds_graph_centers_noise_and_optimizes() -> None:
 
 def test_pvd_official_weight_only_checkpoint_loads_strictly() -> None:
     from molgnn.models.pvd_2023 import PVDPretrainer, PVDTorchMDET
-    from molgnn.models.pvd_2023.checkpoint import DEFAULT_CHECKPOINT, load_pvd_pretrainer
+    from molgnn.models.pvd_2023.checkpoint import (
+        DEFAULT_CHECKPOINT,
+        load_pvd_pretrainer,
+    )
 
-    model = PVDTorchMDET(atom_dim=1, bond_dim=1, num_targets=1)
+    model = PVDTorchMDET(atom_dim=1, bond_dim=1, num_targets=1, vector_layer_norm="whitened_source")
     pretrainer = PVDPretrainer(model)
     info = load_pvd_pretrainer(pretrainer, DEFAULT_CHECKPOINT)
     assert info["tensor_count"] == 147

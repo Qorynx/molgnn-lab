@@ -60,7 +60,7 @@ def build_k_rbf(
         -0.5 * ((scaled_norm.unsqueeze(-1) - centers) / spacing).square()
     )
 
-    # Fifth-order smooth polynomial envelope used by the official GemNet basis.
+    # Official GemNet fifth-order smooth polynomial envelope.
     envelope = (
         1.0
         - 21.0 * scaled_norm.pow(5)

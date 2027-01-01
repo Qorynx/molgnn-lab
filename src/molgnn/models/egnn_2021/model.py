@@ -1,30 +1,7 @@
-"""EGNN 2021 molecular property predictor.
+"""EGNN with covalent edges and coordinate updates for canonical molecular features.
 
-Architecture-only port of the Equivariant Graph Neural Network from
-Garcia Satorras, Hoogeboom, Welling, ICML 2021 (arXiv:2102.09844).  The model
-preserves E(n) equivariance on the coordinate stream (rotations,
-translations and reflections in any dimension) while letting the invariant
-feature stream exchange information through standard message passing.
-
-The clean reference (``tmp/EGNN/egnn-main/models/egnn_clean/egnn_clean.py``)
-is what this port mirrors.  The heavier QM9 training script
-(``qm9/models.py``) wraps the same layer in masks and node-attribute
-bookkeeping that is unnecessary for the canonical 153-dim featurisation
-used in this lab.
-
-.. warning::
-
-   The paper trains and evaluates EGNN on **QM9**, which ships with
-   DFT-optimised 3-D geometries (B3LYP/6-31G(2df,p)).  The lab's
-   companion ``add_egnn_inputs`` transform, in contrast, synthesises a
-   per-molecule ETKDG + MMFF conformer from SMILES on the fly.  That
-   gap — synthetic vs. DFT-optimised geometry — is the dominant source
-   of any performance regression you see on 2-D-only benchmarks
-   (BACE, BBBP, …).  The model code itself is faithful (bit-exact match
-   to paper Eqs 3-6); only the input geometry is the weak link.  To
-   evaluate EGNN as the paper intended, swap in a dataset that ships with
-   real 3-D coordinates and replace ``add_egnn_inputs`` with a transform
-   that reads those conformers from disk.
+The QM9 property entry point uses the fixed-coordinate model in profiles.py.
+Both paths receive coordinates through the registry's shared geometry contract.
 """
 
 from __future__ import annotations
@@ -59,15 +36,9 @@ class EGNN(BaseMolecularModel):
     and raw regression values otherwise — the lab's shared loss layer
     (``bce_with_logits`` / ``mse``) applies the appropriate activation.
 
-    .. warning::
-
-       EGNN's E(n)-equivariance is only meaningful when ``batch.pos`` is a
-       real low-energy 3-D structure.  The companion ``egnn_inputs`` graph
-       transform synthesises an ETKDG + MMFF conformer from SMILES —
-       the paper instead trains on QM9, where ``pos`` is the DFT-optimised
-       geometry.  Cross-benchmark numbers from this lab (e.g. BACE at
-       hidden_dim=32, n_layers=3) should therefore be read as a lower
-       bound, not the architecture's true capability.
+    Coordinate equivariance describes rigid transformations of the supplied
+    structure. Generated ETKDG geometry and native QM9 geometry are distinct
+    benchmark inputs.
     """
 
     required_batch_fields = ("x", "edge_index", "edge_attr", "pos", "batch")
@@ -204,13 +175,9 @@ class EGNN(BaseMolecularModel):
                 "batch.edge_index must have shape [2, E] and dtype torch.long"
             )
         if edge_attr.shape != (edge_index.shape[1], self.bond_dim):
-            raise ValueError(
-                f"batch.edge_attr must have shape [E, {self.bond_dim}]"
-            )
+            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
         if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError(
-                "batch.edge_attr must contain finite torch.float32 values"
-            )
+            raise ValueError("batch.edge_attr must contain finite torch.float32 values")
         if edge_index.shape[1] and (
             edge_index.min().item() < 0 or edge_index.max().item() >= x.shape[0]
         ):
@@ -221,18 +188,14 @@ class EGNN(BaseMolecularModel):
                 f"[N, {self.atom_dim}] atom features"
             )
         if pos.dtype != torch.float32 or not torch.isfinite(pos).all():
-            raise ValueError(
-                "batch.pos must contain finite torch.float32 coordinates"
-            )
+            raise ValueError("batch.pos must contain finite torch.float32 coordinates")
         if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
             raise ValueError("batch.batch must have shape [N] and dtype torch.long")
         if any(
             value.device != x.device
             for value in (edge_index, edge_attr, pos, graph_batch)
         ):
-            raise ValueError(
-                "all EGNN batch tensors must be on the same device"
-            )
+            raise ValueError("all EGNN batch tensors must be on the same device")
 
         # The canonical graph layout stores both directions of each bond
         # with no self-loops, matching the upstream ``MPNEncoder`` assumption.

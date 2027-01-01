@@ -176,15 +176,7 @@ class HiGNN(BaseMolecularModel):
     ) -> tuple[
         Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, int, int
     ]:
-        names = (
-            "x",
-            "edge_index",
-            "edge_attr",
-            "brics_edge_index",
-            "brics_edge_attr",
-            "atom_to_fragment",
-            "batch",
-        )
+        names = self.required_batch_fields
         values = tuple(getattr(batch, name, None) for name in names)
         if not all(isinstance(value, Tensor) for value in values):
             raise ValueError(f"batch must provide {', '.join(names)} tensors")

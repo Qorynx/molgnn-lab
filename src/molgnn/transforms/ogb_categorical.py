@@ -26,6 +26,7 @@ from torch import Tensor
 
 from ..data import MolecularData
 from .base import TransformError
+from .native_features import source_molecule
 
 ATOM_FEATURE_VOCAB_SIZES: tuple[int, ...] = (119, 4, 12, 12, 10, 6, 6, 2, 2)
 BOND_FEATURE_VOCAB_SIZES: tuple[int, ...] = (5, 6, 2)
@@ -34,7 +35,9 @@ BOND_FEATURE_VOCAB_SIZES: tuple[int, ...] = (5, 6, 2)
 def _argmax_block(values: Tensor, start: int, width: int, name: str) -> Tensor:
     block = values[:, start : start + width]
     if block.ndim != 2 or block.shape[1] != width:
-        raise TransformError(f"canonical {name} block is missing or has the wrong width")
+        raise TransformError(
+            f"canonical {name} block is missing or has the wrong width"
+        )
     if block.shape[0] and not torch.allclose(
         block.sum(dim=1), torch.ones(block.shape[0], device=block.device)
     ):
@@ -48,7 +51,9 @@ def canonical_atom_block_indices(
     """Split the canonical one-hot atom schema into categorical columns."""
 
     if not isinstance(data.x, Tensor) or data.x.ndim != 2 or data.x.shape[1] < 153:
-        raise TransformError("OGB categorical view requires the canonical atom feature schema")
+        raise TransformError(
+            "OGB categorical view requires the canonical atom feature schema"
+        )
     # canonical_2d_v1 block widths: 119, 7, 6, 8, 1, 1, 6, 5
     atomic = _argmax_block(data.x, 0, 119, "atomic_number")
     degree = _argmax_block(data.x, 119, 7, "degree")
@@ -58,7 +63,16 @@ def canonical_atom_block_indices(
     in_ring = data.x[:, 141].round().to(torch.long)
     total_h = _argmax_block(data.x, 142, 6, "total_hydrogens")
     chirality = _argmax_block(data.x, 148, 5, "chiral_tag")
-    return atomic, degree, formal_charge, hybridization, aromatic, in_ring, total_h, chirality
+    return (
+        atomic,
+        degree,
+        formal_charge,
+        hybridization,
+        aromatic,
+        in_ring,
+        total_h,
+        chirality,
+    )
 
 
 def categorical_atom_attrs_from_canonical(data: MolecularData) -> Tensor:
@@ -70,9 +84,16 @@ def categorical_atom_attrs_from_canonical(data: MolecularData) -> Tensor:
     directly instead.
     """
 
-    atomic, degree, formal_charge, hybridization, aromatic, in_ring, total_h, chirality = (
-        canonical_atom_block_indices(data)
-    )
+    (
+        atomic,
+        degree,
+        formal_charge,
+        hybridization,
+        aromatic,
+        in_ring,
+        total_h,
+        chirality,
+    ) = canonical_atom_block_indices(data)
 
     # OGB degree table covers 0-10 plus misc.  The compact canonical block
     # only distinguishes 0-5 + unknown, so recover exact degrees from
@@ -80,7 +101,11 @@ def categorical_atom_attrs_from_canonical(data: MolecularData) -> Tensor:
     if degree.numel():
         degree = degree.clone()
         degree_unknown = degree == 6
-        if bool(degree_unknown.any()) and isinstance(data.edge_index, Tensor) and data.edge_index.numel():
+        if (
+            bool(degree_unknown.any())
+            and isinstance(data.edge_index, Tensor)
+            and data.edge_index.numel()
+        ):
             degree_counts = torch.bincount(
                 data.edge_index[0], minlength=data.x.shape[0]
             ).to(torch.long)
@@ -117,8 +142,14 @@ def categorical_atom_attrs_from_canonical(data: MolecularData) -> Tensor:
 def categorical_bond_attrs_from_canonical(data: MolecularData) -> Tensor:
     """Derive the [E, 3] OGB bond ids from the canonical bond schema."""
 
-    if not isinstance(data.edge_attr, Tensor) or data.edge_attr.ndim != 2 or data.edge_attr.shape[1] < 14:
-        raise TransformError("OGB categorical view requires the canonical bond feature schema")
+    if (
+        not isinstance(data.edge_attr, Tensor)
+        or data.edge_attr.ndim != 2
+        or data.edge_attr.shape[1] < 14
+    ):
+        raise TransformError(
+            "OGB categorical view requires the canonical bond feature schema"
+        )
     # canonical_2d_v1 bond blocks: type 5, conjugated 1, ring 1, stereo 7.
     bond_type = _argmax_block(data.edge_attr, 0, 5, "bond_type").clamp_max(4)
     conjugated = data.edge_attr[:, 5].round().to(torch.long).clamp(0, 1)
@@ -144,7 +175,12 @@ _CHIRALITY_TO_OGB = {
 }
 
 
-def parse_aligned_mol(smiles: str, expected_atom_count: int | None) -> Chem.Mol | None:
+def parse_aligned_mol(
+    smiles: str,
+    expected_atom_count: int | None,
+    *,
+    data: MolecularData | None = None,
+) -> Chem.Mol | None:
     """Parse ``smiles`` and align explicit hydrogens with a reference count.
 
     Returns an RDKit molecule whose atom count matches
@@ -153,7 +189,7 @@ def parse_aligned_mol(smiles: str, expected_atom_count: int | None) -> Chem.Mol 
     implicit-H parse. ``None`` means no candidate matched the count.
     """
 
-    mol = Chem.MolFromSmiles(smiles)
+    mol = source_molecule(data, smiles)
     if mol is None:
         return None
     if expected_atom_count is None or mol.GetNumAtoms() == expected_atom_count:
@@ -164,7 +200,9 @@ def parse_aligned_mol(smiles: str, expected_atom_count: int | None) -> Chem.Mol 
     return None
 
 
-def categorical_atom_attrs_from_mol(mol: Chem.Mol) -> Tensor:
+def categorical_atom_attrs_from_mol(
+    mol: Chem.Mol, *, total_degree: bool = False
+) -> Tensor:
     """Derive the [N, 9] OGB atom ids directly from one RDKit molecule.
 
     This is the lossless path (radical electrons included); callers must
@@ -176,7 +214,7 @@ def categorical_atom_attrs_from_mol(mol: Chem.Mol) -> Tensor:
         atomic_number = atom.GetAtomicNum()
         atomic = atomic_number - 1 if 1 <= atomic_number <= 118 else 118
         chirality = _CHIRALITY_TO_OGB.get(atom.GetChiralTag(), 3)
-        degree = atom.GetDegree()
+        degree = atom.GetTotalDegree() if total_degree else atom.GetDegree()
         degree_id = degree if degree <= 10 else 11
         charge = atom.GetFormalCharge()
         charge_id = charge + 5 if -5 <= charge <= 5 else 11

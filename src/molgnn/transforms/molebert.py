@@ -14,25 +14,39 @@ from torch import Tensor
 
 from ..data import MolecularData
 from .base import TransformError
+from .native_features import source_molecule
 
 _ATOM_BLOCKS = (119, 7, 6, 8, 1, 1, 6, 5)
 _CHIRALITY_OFFSET = sum(_ATOM_BLOCKS[:-1])
-_BOND_TYPE_VALUES = (BondType.SINGLE, BondType.DOUBLE, BondType.TRIPLE, BondType.AROMATIC)
+_BOND_TYPE_VALUES = (
+    BondType.SINGLE,
+    BondType.DOUBLE,
+    BondType.TRIPLE,
+    BondType.AROMATIC,
+)
 _BOND_DIR_VALUES = (BondDir.NONE, BondDir.ENDUPRIGHT, BondDir.ENDDOWNRIGHT)
 
 
 def _argmax_block(values: Tensor, start: int, width: int, name: str) -> Tensor:
     block = values[:, start : start + width]
     if block.ndim != 2 or block.shape[1] != width:
-        raise TransformError(f"canonical {name} block is missing or has the wrong width")
+        raise TransformError(
+            f"canonical {name} block is missing or has the wrong width"
+        )
     indices = block.argmax(dim=1)
-    if not torch.allclose(block.sum(dim=1), torch.ones(block.shape[0], device=block.device)):
+    if not torch.allclose(
+        block.sum(dim=1), torch.ones(block.shape[0], device=block.device)
+    ):
         raise TransformError(f"canonical {name} block is not one-hot")
     return indices.to(torch.long)
 
 
 def _canonical_atom_attributes(data: MolecularData) -> Tensor:
-    if not isinstance(data.x, Tensor) or data.x.ndim != 2 or data.x.shape[1] < sum(_ATOM_BLOCKS):
+    if (
+        not isinstance(data.x, Tensor)
+        or data.x.ndim != 2
+        or data.x.shape[1] < sum(_ATOM_BLOCKS)
+    ):
         raise TransformError("Mole-BERT requires the canonical atom feature schema")
     atomic_index = _argmax_block(data.x, 0, _ATOM_BLOCKS[0], "atomic_number")
     chirality = _argmax_block(data.x, _CHIRALITY_OFFSET, _ATOM_BLOCKS[-1], "chirality")
@@ -45,12 +59,18 @@ def _canonical_atom_attributes(data: MolecularData) -> Tensor:
 
 
 def _canonical_bond_types(data: MolecularData) -> Tensor:
-    if not isinstance(data.edge_attr, Tensor) or data.edge_attr.ndim != 2 or data.edge_attr.shape[1] < 5:
+    if (
+        not isinstance(data.edge_attr, Tensor)
+        or data.edge_attr.ndim != 2
+        or data.edge_attr.shape[1] < 5
+    ):
         raise TransformError("Mole-BERT requires the canonical bond feature schema")
     return _argmax_block(data.edge_attr, 0, 5, "bond_type")
 
 
-def _molecule_from_data(data: MolecularData, atom_attr: Tensor, bond_type: Tensor) -> Chem.Mol:
+def _molecule_from_data(
+    data: MolecularData, atom_attr: Tensor, bond_type: Tensor
+) -> Chem.Mol:
     """Reconstruct a light RDKit graph for SMILES atom-order alignment."""
 
     mol = Chem.RWMol()
@@ -69,10 +89,12 @@ def _molecule_from_data(data: MolecularData, atom_attr: Tensor, bond_type: Tenso
     return mol.GetMol()
 
 
-def _parsed_direction_map(smiles: str, data: MolecularData, atom_attr: Tensor, bond_type: Tensor) -> dict[tuple[int, int], int]:
+def _parsed_direction_map(
+    smiles: str, data: MolecularData, atom_attr: Tensor, bond_type: Tensor
+) -> dict[tuple[int, int], int]:
     """Return direction IDs in canonical atom order, including explicit-H QM9 graphs."""
 
-    parsed = Chem.MolFromSmiles(smiles)
+    parsed = source_molecule(data, smiles)
     candidates = [parsed]
     if parsed is not None:
         candidates.append(Chem.AddHs(parsed))
@@ -81,15 +103,30 @@ def _parsed_direction_map(smiles: str, data: MolecularData, atom_attr: Tensor, b
         if parsed_numbers == atom_attr[:, 0].tolist():
             pair_types: dict[tuple[int, int], int] = {}
             for edge_id, (source, target) in enumerate(data.edge_index.t().tolist()):
-                pair_types.setdefault((min(source, target), max(source, target)), int(bond_type[edge_id]))
+                pair_types.setdefault(
+                    (min(source, target), max(source, target)), int(bond_type[edge_id])
+                )
             result: dict[tuple[int, int], int] = {}
             for bond in parsed.GetBonds():
-                pair = (min(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()), max(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()))
-                if pair not in pair_types or bond.GetBondType() not in _BOND_TYPE_VALUES or _BOND_TYPE_VALUES.index(bond.GetBondType()) != pair_types[pair]:
+                pair = (
+                    min(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()),
+                    max(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()),
+                )
+                if (
+                    pair not in pair_types
+                    or bond.GetBondType() not in _BOND_TYPE_VALUES
+                    or _BOND_TYPE_VALUES.index(bond.GetBondType()) != pair_types[pair]
+                ):
                     break
-                direction = _BOND_DIR_VALUES.index(bond.GetBondDir()) if bond.GetBondDir() in _BOND_DIR_VALUES else None
+                direction = (
+                    _BOND_DIR_VALUES.index(bond.GetBondDir())
+                    if bond.GetBondDir() in _BOND_DIR_VALUES
+                    else None
+                )
                 if direction is None:
-                    raise TransformError(f"unsupported RDKit bond direction {bond.GetBondDir()!r}")
+                    raise TransformError(
+                        f"unsupported RDKit bond direction {bond.GetBondDir()!r}"
+                    )
                 result[pair] = direction
             else:
                 return result
@@ -104,9 +141,15 @@ def _parsed_direction_map(smiles: str, data: MolecularData, atom_attr: Tensor, b
         for bond in query.GetBonds():
             u = match[bond.GetBeginAtomIdx()]
             v = match[bond.GetEndAtomIdx()]
-            direction = _BOND_DIR_VALUES.index(bond.GetBondDir()) if bond.GetBondDir() in _BOND_DIR_VALUES else None
+            direction = (
+                _BOND_DIR_VALUES.index(bond.GetBondDir())
+                if bond.GetBondDir() in _BOND_DIR_VALUES
+                else None
+            )
             if direction is None:
-                raise TransformError(f"unsupported RDKit bond direction {bond.GetBondDir()!r}")
+                raise TransformError(
+                    f"unsupported RDKit bond direction {bond.GetBondDir()!r}"
+                )
             result[(min(u, v), max(u, v))] = direction
         return result
     # QM9 molecules generally have no directional SMILES bonds.  If the
@@ -133,8 +176,16 @@ def add_molebert_inputs(data: MolecularData) -> MolecularData:
         direction_by_pair = _parsed_direction_map(smiles, data, atom_attr, bond_type)
     directions = []
     for edge_id, (source, target) in enumerate(data.edge_index.t().tolist()):
-        directions.append(direction_by_pair.get((min(source, target), max(source, target)), 0))
-    bond_attr = torch.stack((bond_type, torch.tensor(directions, dtype=torch.long, device=bond_type.device)), dim=1)
+        directions.append(
+            direction_by_pair.get((min(source, target), max(source, target)), 0)
+        )
+    bond_attr = torch.stack(
+        (
+            bond_type,
+            torch.tensor(directions, dtype=torch.long, device=bond_type.device),
+        ),
+        dim=1,
+    )
     data.molebert_atom_attr = atom_attr.contiguous()
     data.molebert_bond_attr = bond_attr.contiguous()
     return data

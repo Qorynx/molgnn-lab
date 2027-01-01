@@ -19,8 +19,21 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from .context import ContextPredObjective
-from .layers import MolecularGNN, jk_output_dim
+from .layers import (
+    OFFICIAL_CHIRALITY_TAG,
+    RUNTIME_CHIRALITY_TAG,
+    MolecularGNN,
+    jk_output_dim,
+)
 from .masking import AttributeMaskingObjective
+
+
+def _label_mask(labels: Tensor, shape: tuple[int, ...]) -> Tensor:
+    if labels.shape != shape:
+        raise ValueError("predictions and labels must share the [B, T] shape")
+    if not ((labels == -1) | (labels == 0) | (labels == 1)).all():
+        raise ValueError("Supervised ChEMBL labels must be -1, 0 (missing), or 1")
+    return labels != 0
 
 
 def supervised_pretraining_loss(
@@ -33,10 +46,7 @@ def supervised_pretraining_loss(
     the step explicitly instead of producing NaN.
     """
 
-    if predictions.shape != labels.shape:
-        raise ValueError("predictions and labels must share the [B, T] shape")
-    # Official validity mask: is_valid = y ** 2 (nonzero for -1/+1).
-    is_valid = labels.square().bool()
+    is_valid = _label_mask(labels, predictions.shape)
     valid_count = int(is_valid.sum().item())
     if valid_count == 0:
         return {"loss": None, "valid_labels": torch.zeros((), dtype=torch.long)}
@@ -44,9 +54,10 @@ def supervised_pretraining_loss(
     loss_mat = F.binary_cross_entropy_with_logits(
         predictions.double(), targets.double(), reduction="none"
     )
-    loss = torch.where(
-        is_valid, loss_mat, torch.zeros_like(loss_mat)
-    ).sum() / is_valid.sum()
+    loss = (
+        torch.where(is_valid, loss_mat, torch.zeros_like(loss_mat)).sum()
+        / is_valid.sum()
+    )
     return {"loss": loss.to(predictions.dtype), "valid_labels": is_valid.sum()}
 
 
@@ -74,7 +85,9 @@ def sequential_stage_order() -> tuple[str, str]:
 
 
 def _as_list(value):
-    return value if isinstance(value, Sequence) and not isinstance(value, str) else [value]
+    return (
+        value if isinstance(value, Sequence) and not isinstance(value, str) else [value]
+    )
 
 
 def _summarize(outputs: dict[str, object]) -> dict[str, object]:
@@ -97,6 +110,9 @@ class PretrainingLifecycle(nn.Module):
     """
 
     NODE_LEVEL_STAGES = ("masking", "contextpred")
+    chirality_vocab = RUNTIME_CHIRALITY_TAG
+    supervised_dropout: float | None = None
+    allow_supervised_from_scratch = False
 
     def __init__(
         self,
@@ -113,11 +129,21 @@ class PretrainingLifecycle(nn.Module):
         metadata: dict[str, object] | None = None,
     ) -> None:
         super().__init__()
-        self.encoder = MolecularGNN(num_layer, emb_dim, JK=JK, drop_ratio=drop_ratio)
+        self.encoder = MolecularGNN(
+            num_layer,
+            emb_dim,
+            JK=JK,
+            drop_ratio=drop_ratio,
+            chirality_vocab=self.chirality_vocab,
+        )
         encoder_dim = jk_output_dim(num_layer, emb_dim, JK)
         self.mask_objective = AttributeMaskingObjective(encoder_dim)
         self.context_gnn = MolecularGNN(
-            context_layers, emb_dim, JK=JK, drop_ratio=drop_ratio
+            context_layers,
+            emb_dim,
+            JK=JK,
+            drop_ratio=drop_ratio,
+            chirality_vocab=self.chirality_vocab,
         )
         context_dim = jk_output_dim(context_layers, emb_dim, JK)
         self.context_projection = (
@@ -136,8 +162,9 @@ class PretrainingLifecycle(nn.Module):
         self.graph_pooling = graph_pooling
         self._stage: str | None = None
         self._metadata = dict(metadata or {})
+        self._metadata.pop("node_stage", None)
 
-    # --- public properties ---
+    # public properties
 
     @property
     def stage(self) -> str | None:
@@ -149,34 +176,28 @@ class PretrainingLifecycle(nn.Module):
         """Read-only copy of the lifecycle metadata."""
         return dict(self._metadata)
 
-    # --- stage sequencing ---
+    # stage sequencing
 
-    def _enter_node_level(self, objective: str) -> None:
-        if self._stage is None:
-            self._stage = objective
-            return
-        if self._stage != objective:
+    def _validate_node_level(self, objective: str) -> None:
+        if self._stage not in (None, objective):
             raise ValueError(
                 f"node-level objective {objective!r} cannot run after "
                 f"stage {self._stage!r}"
             )
 
-    def _enter_supervised(self) -> None:
-        if self._stage is None:
+    def _validate_supervised(self) -> None:
+        if self._stage is None and not self.allow_supervised_from_scratch:
             raise ValueError(
                 "supervised stage requires a completed node-level stage "
                 "(masking or contextpred)"
             )
-        self._stage = "supervised"
 
-    # --- graph pooling ---
+    # graph pooling
 
     def _pool(self, node_features: Tensor, batch: Tensor) -> Tensor:
         num_graphs = int(batch.max().item()) + 1
         if self.graph_pooling == "sum":
-            pooled = node_features.new_zeros(
-                (num_graphs, node_features.shape[1])
-            )
+            pooled = node_features.new_zeros((num_graphs, node_features.shape[1]))
             return pooled.index_add_(0, batch, node_features)
         if self.graph_pooling == "max":
             pooled = node_features.new_full(
@@ -200,7 +221,7 @@ class PretrainingLifecycle(nn.Module):
         )
         return pooled / counts.clamp_min(1.0)
 
-    # --- step helpers ---
+    # step helpers
 
     @staticmethod
     def _zero_grads(optimizers) -> None:
@@ -213,12 +234,12 @@ class PretrainingLifecycle(nn.Module):
             for opt in _as_list(optimizers):
                 opt.step()
 
-    # --- public stage steps ---
+    # public stage steps
 
     def run_masking(
         self,
         mask_batch: object,
-        optimizers: nn.Optimizer | Sequence[nn.Optimizer],
+        optimizers: torch.optim.Optimizer | Sequence[torch.optim.Optimizer],
         *,
         step: bool = True,
     ) -> dict[str, object]:
@@ -229,7 +250,7 @@ class PretrainingLifecycle(nn.Module):
         inspection.  Returns a dict of scalar losses.  Raises if the stage is
         already past the node-level phase.
         """
-        self._enter_node_level("masking")
+        self._validate_node_level("masking")
         if step:
             self._zero_grads(optimizers)
         b = mask_batch.batch_2d  # type: ignore[attr-defined]
@@ -239,12 +260,15 @@ class PretrainingLifecycle(nn.Module):
         outputs = self.mask_objective(node_rep, mask_batch)
         outputs["loss"].backward()
         self._step(optimizers, step=step)
+        if step:
+            self._stage = "masking"
+            self._metadata["node_stage"] = self._stage
         return _summarize(outputs)
 
     def run_contextpred(
         self,
         pair_batch: object,
-        optimizers: nn.Optimizer | Sequence[nn.Optimizer],
+        optimizers: torch.optim.Optimizer | Sequence[torch.optim.Optimizer],
         *,
         step: bool = True,
     ) -> dict[str, object]:
@@ -253,7 +277,7 @@ class PretrainingLifecycle(nn.Module):
         Both the main encoder and the auxiliary context GNN receive gradients.
         Raises if the stage is already past the node-level phase.
         """
-        self._enter_node_level("contextpred")
+        self._validate_node_level("contextpred")
         if step:
             self._zero_grads(optimizers)
         sub = pair_batch.batch_substruct  # type: ignore[attr-defined]
@@ -268,13 +292,16 @@ class PretrainingLifecycle(nn.Module):
         outputs = self.context_objective(substruct_rep, pair_batch, context_node_rep)
         outputs["loss"].backward()
         self._step(optimizers, step=step)
+        if step:
+            self._stage = "contextpred"
+            self._metadata["node_stage"] = self._stage
         return _summarize(outputs)
 
     def run_supervised(
         self,
         batch: object,
         labels: Tensor,
-        optimizer: nn.Optimizer,
+        optimizer: torch.optim.Optimizer,
         *,
         step: bool = True,
     ) -> dict[str, object]:
@@ -284,12 +311,23 @@ class PretrainingLifecycle(nn.Module):
         the batch carries no valid label, so callers can skip the step
         explicitly.  Raises if no node-level stage has been run.
         """
-        self._enter_supervised()
+        self._validate_supervised()
+        shape = (batch.num_graphs, self.supervised_head.linear.out_features)
+        if not _label_mask(labels, shape).any():
+            return {"loss": None, "valid_labels": 0, "skipped": True}
+        previous_dropout = self.encoder.drop_ratio
+        if self.supervised_dropout is not None:
+            self.encoder.drop_ratio = self.supervised_dropout
         if step:
             self._zero_grads(optimizer)
-        node_rep = self.encoder(
-            batch.pretrain_gnns_atom_attr, batch.edge_index, batch.pretrain_gnns_bond_attr  # type: ignore[attr-defined]
-        )
+        try:
+            node_rep = self.encoder(
+                batch.pretrain_gnns_atom_attr,
+                batch.edge_index,
+                batch.pretrain_gnns_bond_attr,
+            )
+        finally:
+            self.encoder.drop_ratio = previous_dropout
         pooled = self._pool(node_rep, batch.batch)  # type: ignore[attr-defined]
         pred = self.supervised_head(pooled)
         result = supervised_pretraining_loss(pred, labels)
@@ -297,13 +335,15 @@ class PretrainingLifecycle(nn.Module):
             return {"loss": None, "valid_labels": 0, "skipped": True}
         result["loss"].backward()
         self._step(optimizer, step=step)
+        if step:
+            self._stage = "supervised"
         return {
             "loss": result["loss"].item(),
             "valid_labels": int(result["valid_labels"].item()),
             "skipped": False,
         }
 
-    # --- checkpoint / export ---
+    # checkpoint / export
 
     def load_pretrained(
         self,
@@ -320,10 +360,21 @@ class PretrainingLifecycle(nn.Module):
         """
         from .checkpoint import load_pretrained_encoder
 
+        if self._stage is not None:
+            raise ValueError("Load pretrained weights before beginning a stage")
         meta = load_pretrained_encoder(
             self.encoder, variant=variant, checkpoint_path=checkpoint_path
         )
         self._metadata.update(meta)
+        loaded = meta["variant"]
+        if loaded in self.NODE_LEVEL_STAGES:
+            self._stage = loaded
+            self._metadata["node_stage"] = loaded
+        elif loaded.startswith("supervised"):
+            self._stage = "supervised"
+            self._metadata["node_stage"] = (
+                loaded.removeprefix("supervised_") if "_" in loaded else None
+            )
         return meta
 
     def export_encoder(self) -> dict[str, object]:
@@ -341,8 +392,33 @@ class PretrainingLifecycle(nn.Module):
         }
 
 
+class SourcePretrainingLifecycle(PretrainingLifecycle):
+    """Three-tag chemistry GIN with distinct ZINC and ChEMBL recipes."""
+
+    chirality_vocab = OFFICIAL_CHIRALITY_TAG
+    supervised_dropout = 0.2
+    allow_supervised_from_scratch = True
+    node_batch_size = 256
+    supervised_batch_size = 32
+    epochs = 100
+
+    def optimizer(self, stage: str) -> torch.optim.Adam:
+        modules = {
+            "masking": self.mask_objective,
+            "contextpred": self.context_gnn,
+            "supervised": self.supervised_head,
+        }
+        if stage not in modules:
+            raise ValueError(f"Unknown pretraining stage {stage}")
+        params = list(self.encoder.parameters()) + list(modules[stage].parameters())
+        if stage == "contextpred":
+            params += list(self.context_projection.parameters())
+        return torch.optim.Adam(params, lr=0.001)
+
+
 __all__ = [
     "PretrainingLifecycle",
+    "SourcePretrainingLifecycle",
     "SupervisedPretrainingHead",
     "sequential_stage_order",
     "supervised_pretraining_loss",

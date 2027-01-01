@@ -56,7 +56,9 @@ class DatasetLoadSummary:
                 "dataset summary feature_schema_version must be a non-empty string"
             )
         if not isinstance(self.artifact_fields, Mapping):
-            raise DatasetSourceError("dataset summary artifact_fields must be a mapping")
+            raise DatasetSourceError(
+                "dataset summary artifact_fields must be a mapping"
+            )
         forbidden = {"source_rows", "valid_rows"} & set(self.artifact_fields)
         if forbidden:
             names = ", ".join(sorted(forbidden))
@@ -194,9 +196,12 @@ def load_dataset(
     if featurizer is not None and not callable(featurizer):
         raise DatasetSourceError("featurizer must be callable or None")
     if feature_schema_version is not None and (
-        not isinstance(feature_schema_version, str) or not feature_schema_version.strip()
+        not isinstance(feature_schema_version, str)
+        or not feature_schema_version.strip()
     ):
-        raise DatasetSourceError("feature_schema_version must be a non-empty string or None")
+        raise DatasetSourceError(
+            "feature_schema_version must be a non-empty string or None"
+        )
 
     register_builtin_dataset_sources()
     source_name = _name(data_config.source)
@@ -312,6 +317,19 @@ def _load_pdbbind_complex(
     )
 
 
+def validate_source_request(data_config: DataConfig, task_config: TaskConfig) -> None:
+    """Check static source constraints before opening files or creating a PyG dataset."""
+    if data_config.source != "qm9":
+        return
+    if task_config.type != "regression":
+        raise DatasetSourceError("qm9 supports regression tasks only")
+    if data_config.split == "predefined":
+        raise DatasetSourceError("qm9 does not provide predefined split labels")
+    from .datasets.qm9 import validate_qm9_targets
+
+    validate_qm9_targets(data_config.target_columns)
+
+
 def _load_qm9(
     data_config: DataConfig,
     task_config: TaskConfig,
@@ -323,10 +341,7 @@ def _load_qm9(
 
     if featurizer is not None or feature_schema_version is not None:
         raise DatasetSourceError("qm9 does not support the SMILES-only featurizer hook")
-    if task_config.type != "regression":
-        raise DatasetSourceError("qm9 supports regression tasks only")
-    if data_config.split == "predefined":
-        raise DatasetSourceError("qm9 does not provide predefined split labels")
+    validate_source_request(data_config, task_config)
     from .datasets.qm9 import QM9_TARGETS, QM9MolecularDataset
 
     dataset = QM9MolecularDataset(
@@ -346,7 +361,7 @@ def _load_qm9(
         metadata={
             "structure_format": "pyg_qm9_sdf",
             "native_coordinates": True,
-            "available_targets": QM9_TARGETS,
+            "available_targets": list(QM9_TARGETS),
         },
     )
 

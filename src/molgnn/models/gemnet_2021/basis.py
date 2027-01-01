@@ -64,11 +64,7 @@ class RadialBasis(nn.Module):
         regular = torch.sin(arguments) / safe[:, None]
         limit = self.frequencies.to(distances.dtype)[None, :] / self.cutoff
         radial = torch.where((distances < 1.0e-5)[:, None], limit, regular)
-        return (
-            math.sqrt(2 / self.cutoff)
-            * self.envelope(scaled)[:, None]
-            * radial
-        )
+        return math.sqrt(2 / self.cutoff) * self.envelope(scaled)[:, None] * radial
 
 
 class CircularBasis(nn.Module):
@@ -102,9 +98,7 @@ class CircularBasis(nn.Module):
             arguments = scaled[:, None] * self.roots[order].to(distances.dtype)
             radial = _spherical_bessel(order, arguments)
             blocks.append(
-                envelope
-                * radial
-                * self.normalizers[order].to(distances.dtype)[None, :]
+                envelope * radial * self.normalizers[order].to(distances.dtype)[None, :]
             )
         return torch.stack(blocks, dim=1)
 
@@ -163,7 +157,10 @@ def _real_spherical_harmonics(
     azimuth_sine: Tensor,
     num_spherical: int,
 ) -> Tensor:
-    if polar_cosine.shape != azimuth_cosine.shape or polar_cosine.shape != azimuth_sine.shape:
+    if (
+        polar_cosine.shape != azimuth_cosine.shape
+        or polar_cosine.shape != azimuth_sine.shape
+    ):
         raise ValueError("spherical-angle tensors must have matching shapes")
     cos_multiple = [torch.ones_like(azimuth_cosine)]
     sin_multiple = [torch.zeros_like(azimuth_sine)]
@@ -187,9 +184,13 @@ def _real_spherical_harmonics(
                 / math.factorial(degree + absolute_order)
             )
             if order < 0:
-                value = math.sqrt(2) * normalizer * legendre * sin_multiple[absolute_order]
+                value = (
+                    math.sqrt(2) * normalizer * legendre * sin_multiple[absolute_order]
+                )
             elif order > 0:
-                value = math.sqrt(2) * normalizer * legendre * cos_multiple[absolute_order]
+                value = (
+                    math.sqrt(2) * normalizer * legendre * cos_multiple[absolute_order]
+                )
             else:
                 value = normalizer * legendre
             values.append(value)
@@ -198,8 +199,11 @@ def _real_spherical_harmonics(
     return torch.stack(values, dim=-1)
 
 
-def _associated_legendre(degree: int, order: int, cosine: Tensor) -> Tensor:
-    sine = torch.sqrt((1 - cosine.square()).clamp_min(0))
+def _associated_legendre(
+    degree: int, order: int, cosine: Tensor, sine: Tensor | None = None
+) -> Tensor:
+    if sine is None:
+        sine = torch.sqrt((1 - cosine.square()).clamp_min(0))
     p_mm = torch.ones_like(cosine)
     factor = 1.0
     for _ in range(order):
@@ -279,9 +283,13 @@ def _spherical_bessel(order: int, values: Tensor) -> Tensor:
     series = _spherical_bessel_series(order, values)
     if values.numel() == 0:
         return values
-    calculation = values.to(torch.float64 if values.dtype == torch.float32 else values.dtype)
+    calculation = values.to(
+        torch.float64 if values.dtype == torch.float32 else values.dtype
+    )
     safe = torch.where(small, torch.ones_like(calculation), calculation)
-    start_order = max(order + 32, int(torch.ceil(safe.detach().abs().max()).item()) + 32)
+    start_order = max(
+        order + 32, int(torch.ceil(safe.detach().abs().max()).item()) + 32
+    )
     following = torch.zeros_like(safe)
     current = torch.ones_like(safe)
     selected: Tensor | None = current if order == start_order else None

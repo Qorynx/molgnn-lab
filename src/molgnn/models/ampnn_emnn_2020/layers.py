@@ -7,6 +7,7 @@ readout semantics while operating directly on PyG's sparse graph contract.
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
 
@@ -45,7 +46,7 @@ class SELUFeedForward(nn.Module):
         layer_dims = (input_dim, *normalized_hidden_dims, output_dim)
         layers: list[nn.Module] = []
         for layer_index, (in_features, out_features) in enumerate(
-            zip(layer_dims[:-1], layer_dims[1:], strict=True)
+            itertools.pairwise(layer_dims)
         ):
             layers.append(nn.AlphaDropout(float(dropout)))
             linear = nn.Linear(in_features, out_features, bias=bias)

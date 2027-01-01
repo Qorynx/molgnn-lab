@@ -12,8 +12,12 @@ from torch_geometric.utils import scatter
 class ShiftedSoftplus(nn.Module):
     """``softplus(x) - log(2)`` used by the original implementation."""
 
+    threshold = 20.0
+
     def forward(self, value: Tensor) -> Tensor:
-        return torch.nn.functional.softplus(value) - math.log(2.0)
+        return torch.nn.functional.softplus(value, threshold=self.threshold) - math.log(
+            2.0
+        )
 
 
 class GaussianRBF(nn.Module):
@@ -35,7 +39,9 @@ class GaussianRBF(nn.Module):
     def forward(self, distances: Tensor) -> Tensor:
         if distances.ndim != 1:
             raise ValueError("distances must have shape [E]")
-        return torch.exp(-self.gamma * (distances.unsqueeze(-1) - self.centers).square())
+        return torch.exp(
+            -self.gamma * (distances.unsqueeze(-1) - self.centers).square()
+        )
 
 
 class ContinuousFilterConvolution(nn.Module):

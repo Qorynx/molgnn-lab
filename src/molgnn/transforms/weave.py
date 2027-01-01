@@ -27,6 +27,7 @@ from torch import Tensor
 from ..data import MolecularData
 from ..featurizer import CANONICAL_FEATURE_SCHEMA_V1, atom_features, bond_features
 from .base import TransformError
+from .native_features import source_molecule
 
 WEAVE_MAX_PAIR_DISTANCE = 2
 WEAVE_SAME_RING_DIM = 1
@@ -62,7 +63,7 @@ def add_weave_inputs(data: MolecularData) -> MolecularData:
     smiles = getattr(data, "smiles", None)
     if not isinstance(smiles, str) or not smiles:
         raise TransformError(f"sample {sample} is missing source SMILES metadata")
-    mol = Chem.MolFromSmiles(smiles)
+    mol = source_molecule(data, smiles)
     if mol is None:
         raise TransformError(f"sample {sample} has invalid source SMILES")
 
@@ -87,7 +88,9 @@ def add_weave_inputs(data: MolecularData) -> MolecularData:
         pair_index.shape[1],
         WEAVE_PAIR_FEATURE_DIM,
     ):
-        raise AssertionError("Weave pair feature construction produced an invalid shape")
+        raise AssertionError(
+            "Weave pair feature construction produced an invalid shape"
+        )
 
     transformed = data.clone()
     transformed.weave_pair_index = pair_index
@@ -136,8 +139,7 @@ def _validate_canonical_graph(
         )
     edge_count = edge_index.shape[1]
     if (
-        edge_attr.shape
-        != (edge_count, CANONICAL_FEATURE_SCHEMA_V1.bond_dim)
+        edge_attr.shape != (edge_count, CANONICAL_FEATURE_SCHEMA_V1.bond_dim)
         or edge_attr.dtype != torch.float32
         or edge_attr.device != x.device
         or not torch.isfinite(edge_attr).all()
@@ -208,11 +210,15 @@ def _weave_pairs(
             pair_records.append((source, target, distances[target]))
 
     device = edge_index.device
-    pair_index = torch.tensor(
-        [(source, target) for source, target, _distance in pair_records],
-        dtype=torch.long,
-        device=device,
-    ).t().contiguous()
+    pair_index = (
+        torch.tensor(
+            [(source, target) for source, target, _distance in pair_records],
+            dtype=torch.long,
+            device=device,
+        )
+        .t()
+        .contiguous()
+    )
     pair_attr = torch.zeros(
         (len(pair_records), WEAVE_PAIR_FEATURE_DIM),
         dtype=torch.float32,
@@ -227,8 +233,7 @@ def _weave_pairs(
         if (source, target) in ring_pairs:
             pair_attr[row, bond_dim] = 1.0
         if distance:
-            # All emitted non-self pairs have distance <= 2, but retain the
-            # seven-channel public feature schema used by Weave profiles.
+            # Distance channels 1..7 are retained; non-self pairs occupy only 1..2.
             pair_attr[row, distance_offset + distance - 1] = 1.0
     return pair_index, pair_attr
 
@@ -267,7 +272,9 @@ def _same_ring_pairs(mol: Chem.Mol) -> set[tuple[int, int]]:
 def _tensor(data: MolecularData, name: str) -> Tensor:
     value = getattr(data, name, None)
     if not isinstance(value, Tensor):
-        raise TransformError(f"sample {_sample_id(data)} is missing tensor field '{name}'")
+        raise TransformError(
+            f"sample {_sample_id(data)} is missing tensor field '{name}'"
+        )
     return value
 
 

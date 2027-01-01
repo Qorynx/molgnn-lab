@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from pathlib import Path
+
 import torch
 from torch import Tensor, nn
 from torch_geometric.data import Batch
@@ -28,6 +31,20 @@ class HiMol(BaseMolecularModel):
         "himol_num_bonds",
     )
     PRETRAINED_VARIANTS = ("none", "zinc250k")
+    encoder_class = HiMolEncoder
+    hierarchy_profile = "paper_bidirectional"
+
+    @staticmethod
+    def resolve_pretrained_checkpoint(parameters: Mapping[str, object]) -> Path | None:
+        variant = parameters.get("pretrained_variant", "none")
+        explicit = parameters.get("pretrained_checkpoint")
+        if variant == "none":
+            return Path(str(explicit)) if explicit else None
+        if explicit is not None:
+            raise ValueError(
+                "pretrained_variant and pretrained_checkpoint are mutually exclusive"
+            )
+        return bundled_checkpoint_path(str(variant))
 
     def __init__(
         self,
@@ -54,7 +71,7 @@ class HiMol(BaseMolecularModel):
                 "pretrained_variant and pretrained_checkpoint are mutually exclusive"
             )
         self.num_targets = int(num_targets)
-        self.gnn = HiMolEncoder(num_layer, emb_dim, JK, drop_ratio)
+        self.gnn = self.encoder_class(num_layer, emb_dim, JK, drop_ratio)
         self.graph_pred_linear = nn.Sequential(
             nn.Linear(self.gnn.output_dim, max(1, self.gnn.output_dim // 2)),
             nn.ELU(),
@@ -64,13 +81,15 @@ class HiMol(BaseMolecularModel):
             "variant": "none",
             "path": None,
             "tensor_count": 0,
-            "hierarchy_profile": "paper_bidirectional",
+            "hierarchy_profile": self.hierarchy_profile,
         }
         checkpoint = pretrained_checkpoint
         if pretrained_variant != "none":
             checkpoint = str(bundled_checkpoint_path(pretrained_variant))
         if checkpoint is not None:
-            self.pretrained_metadata = load_himol_encoder(self.gnn, checkpoint)
+            self.pretrained_metadata = load_himol_encoder(
+                self.gnn, checkpoint, hierarchy_profile=self.hierarchy_profile
+            )
             self.pretrained_metadata["variant"] = pretrained_variant
 
     def encode_nodes(self, batch: Batch) -> Tensor:

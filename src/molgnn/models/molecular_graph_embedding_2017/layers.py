@@ -31,7 +31,11 @@ class ColeyGraphConv(nn.Module):
             atom_values[source], target, dim=0, dim_size=x.shape[0], reduce="sum"
         )
         bond_aggregate = scatter(
-            self.bond_linear(edge_attr), target, dim=0, dim_size=x.shape[0], reduce="sum"
+            self.bond_linear(edge_attr),
+            target,
+            dim=0,
+            dim_size=x.shape[0],
+            reduce="sum",
         )
         return torch.tanh(atom_aggregate + bond_aggregate)
 

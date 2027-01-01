@@ -11,19 +11,19 @@ The vocabulary layout, sentinel values, and feature widths replicate the
 official source so pretrained checkpoints stay loadable. Where the paper and
 the official source differ, this implementation follows the official code
 (two knowledge nodes, sparse path graph with ``path_length=5``, pre-LN,
-hidden-dim attention scale, asymmetric virtual-path bias, GELU predictor).
+hidden-dim attention scale, shared virtual-path bias, GELU predictor).
 """
 
 from __future__ import annotations
 
-# --- Featurization widths (OFFICIAL CODE featurizer.py) ---------------------
+# Featurization widths (OFFICIAL CODE featurizer.py)
 
 D_NODE_FEATS = 137
 D_EDGE_FEATS = 14
 N_ATOM_TYPES = 101
 N_BOND_TYPES = 5
 
-# --- Sentinels (OFFICIAL CODE featurizer.py) --------------------------------
+# Sentinels (OFFICIAL CODE featurizer.py)
 
 VIRTUAL_ATOM_INDICATOR = -1
 VIRTUAL_ATOM_FEATURE_PLACEHOLDER = -1
@@ -32,19 +32,19 @@ VIRTUAL_BOND_FEATURE_PLACEHOLDER = -1
 # the model-side ``< -99`` clamp both leave it a padding marker.
 VIRTUAL_PATH_INDICATOR = -1_000_000
 
-# --- Knowledge node indicators (g.ndata['vavn'] semantics) ------------------
+# Knowledge node indicators (g.ndata['vavn'] semantics)
 # 0: real bonded line-node; -1: isolated-atom node; 1: fingerprint node;
 # 2: descriptor node.
 
 FINGERPRINT_NODE_INDICATOR = 1
 DESCRIPTOR_NODE_INDICATOR = 2
 
-# --- Knowledge dimensions ---------------------------------------------------
+# Knowledge dimensions
 
 FINGERPRINT_DIM = 512
 DESCRIPTOR_DIM = 200
 
-# --- Official 'base' profile (model_config.py) ------------------------------
+# Official 'base' profile (model_config.py)
 
 KPGT_BASE_CONFIG: dict[str, float | int] = {
     "d_node_feats": D_NODE_FEATS,
@@ -73,10 +73,12 @@ class KPGTVocab:
     - isolated atoms: ``101`` extra ids after the bonded block;
     - one virtual id at the end.
 
-    The total size is ``25857``.
+    The local table includes the virtual ID. Only the first 25,856 IDs can be masked.
     """
 
-    def __init__(self, n_atom_types: int = N_ATOM_TYPES, n_bond_types: int = N_BOND_TYPES) -> None:
+    def __init__(
+        self, n_atom_types: int = N_ATOM_TYPES, n_bond_types: int = N_BOND_TYPES
+    ) -> None:
         if n_atom_types < 1 or n_bond_types < 1:
             raise ValueError("vocabulary sizes must be positive")
         self.n_atom_types = n_atom_types
@@ -115,11 +117,18 @@ class KPGTVocab:
             return self.vocab_size
 
 
-def kpgt_vocab_size(n_atom_types: int = N_ATOM_TYPES, n_bond_types: int = N_BOND_TYPES) -> int:
+def kpgt_vocab_size(
+    n_atom_types: int = N_ATOM_TYPES, n_bond_types: int = N_BOND_TYPES
+) -> int:
     """Total vocabulary width without materializing the lookup tables."""
 
     bonded = (n_atom_types * (n_atom_types + 1) // 2) * n_bond_types
     return bonded + n_atom_types + 1
+
+
+def kpgt_token_classes() -> int:
+    """The source classifier excludes the virtual ID reserved for both knowledge nodes."""
+    return kpgt_vocab_size() - 1
 
 
 def kpgt_default_parameters() -> dict[str, object]:
@@ -161,5 +170,6 @@ __all__ = [
     "KPGTVocab",
     "attention_scale",
     "kpgt_default_parameters",
+    "kpgt_token_classes",
     "kpgt_vocab_size",
 ]

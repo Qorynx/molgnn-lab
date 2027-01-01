@@ -47,8 +47,16 @@ class DMPNN(BaseMolecularModel):
         ffn_num_hidden_layers: int = 1,
         batch_norm: bool = False,
         num_targets: int = 1,
+        feature_profile: str = "canonical",
     ) -> None:
         super().__init__()
+        if feature_profile != "canonical":
+            from .features import FEATURE_DIMS
+
+            if feature_profile not in FEATURE_DIMS:
+                raise ValueError("feature_profile must be canonical, v1, or v2")
+            atom_dim, bond_dim = FEATURE_DIMS[feature_profile], 14
+        self.feature_profile = feature_profile
         for value, name in (
             (atom_dim, "atom_dim"),
             (bond_dim, "bond_dim"),
@@ -160,6 +168,8 @@ class DMPNN(BaseMolecularModel):
     def _apply_batch_norm(self, hidden: Tensor) -> Tensor:
         if not isinstance(self.batch_norm, nn.BatchNorm1d):
             return hidden
+        if self.feature_profile != "canonical":
+            return self.batch_norm(hidden)
         if self.training and hidden.shape[0] == 1:
             return F.batch_norm(
                 hidden,
@@ -175,7 +185,14 @@ class DMPNN(BaseMolecularModel):
     def _batch_tensors(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
-        names = ("x", "edge_index", "edge_attr", "reverse_edge_index", "batch")
+        native = self.feature_profile != "canonical"
+        names = (
+            "dmpnn_x" if native else "x",
+            "edge_index",
+            "dmpnn_edge_attr" if native else "edge_attr",
+            "reverse_edge_index",
+            "batch",
+        )
         values = tuple(getattr(batch, name, None) for name in names)
         if not all(isinstance(value, Tensor) for value in values):
             raise ValueError(f"batch must provide {', '.join(names)} tensors")

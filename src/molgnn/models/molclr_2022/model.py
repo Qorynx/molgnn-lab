@@ -1,59 +1,9 @@
-"""MolCLR (Wang et al., 2022) supervised fine-tuning backbones.
+"""Legacy supervised MolCLR adaptations using canonical continuous features.
 
-Architecture-only ports of the GIN- and GCN-based encoders MolCLR uses for
-its supervised fine-tuning experiments (Tables 1 and 2 of the paper).
-Pretraining, the NT-Xent contrastive loss, and the graph augmentations
-(atom masking, bond deletion, subgraph removal) are intentionally not
-ported: per lab policy the models run on the canonical 153-dim atom /
-14-dim bond featurization and are trained end-to-end with a supervised
-objective only.
-
-Deviations from the upstream ``ginet_finetune.py`` / ``gcn_finetune.py``
-that we want future maintainers to see without re-reading the diff:
-
-1. **Atom / bond embedding**. Upstream sums two ``nn.Embedding`` tables —
-   ``nn.Embedding(num_atom_type=119)`` + ``nn.Embedding(num_chirality_tag=3)``
-   for atoms, and ``nn.Embedding(num_bond_type=5)`` +
-   ``nn.Embedding(num_bond_direction=3)`` for bonds. The lab's canonical
-   continuous featurizer produces ``float32 [N, 153]`` atoms and
-   ``float32 [E, 14]`` bonds, so we substitute a single ``nn.Linear`` for
-   each side (``self.atom_proj`` here, ``edge_embedding`` inside the conv
-   layer). The aggregation-side wiring (additive ``x_j + edge_attr``,
-   Hu et al. modification) is unchanged.
-
-2. **Self-loop edge rows**. Upstream adds self-loops and stamps an integer
-   ``[4, 0]`` row onto the bond feature column. Our continuous bond
-   representation has no "self-loop type" convention, so the added rows are
-   zero-filled; ``Linear(14, emb_dim)(zeros) = zeros`` does not pollute the
-   message with a fictitious bond signal.
-
-3. **GCN symmetric normalization**. Upstream's ``GCNConv`` consumes the
-   degree weight through the optional ``torch_sparse.matmul`` fast path
-   in ``message_and_aggregate``; the pure-PyG path silently drops it
-   (binds the result to ``__``). The lab omits ``torch_sparse`` and so we
-   re-route the weight through ``message`` as
-   ``edge_weight * (x_j + edge_attr)`` to keep the *intended* algorithm
-   rather than the py-only artefact.
-
-4. **Prediction head**. Upstream fine-tune: ``Linear(feat_dim, feat_dim//2)
-   → Softplus → Dropout → Linear(feat_dim//2, out_dim)`` with
-   ``out_dim=2`` for cross-entropy classification. Lab port: ``Linear
-   (feat_dim, feat_dim) → ReLU → Dropout → Linear(feat_dim, num_targets)``
-   with ``num_targets=1`` for binary classification paired with
-   ``bce_with_logits``. The first projection keeps ``feat_dim`` wide
-   instead of halving because the lab's BCE-with-logits head needs a
-   single logit per (graph, target) slot, not a 2-way softmax.
-
-5. **Output**.  ``forward`` returns raw ``[num_graphs, num_targets]``
-   logits; no Sigmoid is applied (BCE-with-logits expects logits).
-   Upstream's fine-tune returns the same shape for ``out_dim`` predictions
-   and pairs with ``nn.CrossEntropyLoss`` / ``nn.L1Loss`` / ``nn.MSELoss``
-   depending on task type.
-
-6. **No pretraining artefacts**. ``molclr.py``'s ``utils/nt_xent.NTXentLoss``,
-   the three augmentations (``dataset.py``, ``dataset_subgraph.py``,
-   ``dataset_mix.py``), and the dual-encoder contrastive objective are
-   not ported. The frame here is the *fine-tune* branch only.
+This profile keeps its historical linear feature projections, normalized GCN,
+256-wide readout and shared multitarget head. These differ from the executed
+MolCLR source. The categorical encoder, original head and checkpoint transfer
+are implemented separately in ``native.py`` and selected by source profiles.
 """
 
 from __future__ import annotations
@@ -154,9 +104,7 @@ class _MolCLRBase(BaseMolecularModel, ABC):
     def forward(self, batch: Batch) -> Tensor:
         """Return raw regression values or binary classification logits."""
 
-        x, edge_index, edge_attr, graph_batch, num_graphs = self._validate_batch(
-            batch
-        )
+        x, edge_index, edge_attr, graph_batch, _num_graphs = self._validate_batch(batch)
 
         h = self.atom_proj(x)
         h = self._apply_message_passing(h, edge_index, edge_attr)
@@ -198,7 +146,9 @@ class _MolCLRBase(BaseMolecularModel, ABC):
         assert isinstance(graph_batch, Tensor)
 
         if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(f"batch.x must have shape [N, {self.atom_dim}] with N >= 1")
+            raise ValueError(
+                f"batch.x must have shape [N, {self.atom_dim}] with N >= 1"
+            )
         if x.dtype != torch.float32 or not torch.isfinite(x).all():
             raise ValueError("batch.x must contain finite torch.float32 values")
         if (
@@ -210,9 +160,7 @@ class _MolCLRBase(BaseMolecularModel, ABC):
                 "batch.edge_index must have shape [2, E] and dtype torch.long"
             )
         if edge_attr.shape != (edge_index.shape[1], self.bond_dim):
-            raise ValueError(
-                f"batch.edge_attr must have shape [E, {self.bond_dim}]"
-            )
+            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
         if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
             raise ValueError("batch.edge_attr must contain finite torch.float32 values")
         if edge_index.shape[1] and (
@@ -254,4 +202,4 @@ def _positive_int(value: int, field: str) -> None:
         raise ValueError(f"{field} must be a positive integer")
 
 
-__all__ = ["MolCLRGIN", "MolCLRGCN"]
+__all__ = ["MolCLRGCN", "MolCLRGIN"]

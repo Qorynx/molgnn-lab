@@ -48,12 +48,18 @@ class DatasetSummary:
 
 
 @dataclass(frozen=True)
-class DataLoaders:
-    """The four canonical loaders consumed by the shared training loop."""
+class TrainingLoaders:
+    """Only development partitions are available to training strategies."""
 
     train: PyGDataLoader
     train_eval: PyGDataLoader
     validation: PyGDataLoader
+
+
+@dataclass(frozen=True)
+class DataLoaders(TrainingLoaders):
+    """Compatibility container including a separate final evaluation loader."""
+
     test: PyGDataLoader
 
 
@@ -61,7 +67,7 @@ class DataLoaders:
 class PreparedDataset:
     """Immutable sample view prepared once for one model architecture."""
 
-    samples: tuple[MolecularData, ...]
+    samples: tuple[MolecularData | None, ...]
 
     @overload
     def __getitem__(self, index: int) -> MolecularData: ...
@@ -72,7 +78,12 @@ class PreparedDataset:
     def __getitem__(
         self, index: int | slice
     ) -> MolecularData | tuple[MolecularData, ...]:
-        return self.samples[index]
+        if isinstance(index, slice):
+            return tuple(self[item] for item in range(*index.indices(len(self))))
+        sample = self.samples[index]
+        if sample is None:
+            raise DatasetError(f"Sample {index} lies outside the prepared partition")
+        return sample
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -277,14 +288,17 @@ class CsvMoleculeDataset(Dataset[MolecularData]):
 def prepare_model_samples(
     dataset: MolecularDataset,
     graph_transform: GraphTransform | None = None,
+    *,
+    indices: Sequence[int] | None = None,
 ) -> PreparedDataset:
-    """Materialize one reusable canonical or model-transformed sample view."""
-    canonical_samples = tuple(dataset[index] for index in range(len(dataset)))
-    if graph_transform is None:
-        return PreparedDataset(canonical_samples)
-    return PreparedDataset(
-        tuple(graph_transform(sample) for sample in canonical_samples)
-    )
+    """Keep original indices while materializing only the permitted partition."""
+    samples: list[MolecularData | None] = [None] * len(dataset)
+    for index in range(len(dataset)) if indices is None else indices:
+        if not 0 <= index < len(samples) or samples[index] is not None:
+            raise DatasetError(f"Invalid or repeated preparation index {index}")
+        sample = dataset[index]
+        samples[index] = sample if graph_transform is None else graph_transform(sample)
+    return PreparedDataset(tuple(samples))
 
 
 def build_dataloaders(
@@ -294,7 +308,13 @@ def build_dataloaders(
     seed: int,
     num_workers: int = 0,
     graph_transform: GraphTransform | None = None,
-) -> DataLoaders:
+    *,
+    include_test: bool = True,
+    shuffle: bool = True,
+    drop_last: bool = False,
+    min_batch_fraction: float = 0.0,
+    train_indices: tuple[int, ...] | None = None,
+) -> TrainingLoaders | DataLoaders:
     """Build seeded loaders from a reusable prepared sample view.
 
     Passing a canonical dataset plus ``graph_transform`` remains supported as a
@@ -304,6 +324,15 @@ def build_dataloaders(
     from .splits import validate_split_indices
 
     validate_split_indices(splits, len(prepared))
+    selected_train = splits.train if train_indices is None else train_indices
+    if (
+        not selected_train
+        or len(set(selected_train)) != len(selected_train)
+        or not set(selected_train).issubset(splits.train)
+    ):
+        raise DatasetError(
+            "Training selection must be a nonempty unique subset of the training partition"
+        )
     if (
         isinstance(batch_size, bool)
         or not isinstance(batch_size, int)
@@ -331,18 +360,34 @@ def build_dataloaders(
     def samples(indices: tuple[int, ...]) -> list[MolecularData]:
         return [prepared_view[index] for index in indices]
 
-    train_samples = samples(splits.train)
-    return DataLoaders(
+    if (
+        isinstance(min_batch_fraction, bool)
+        or not isinstance(min_batch_fraction, (int, float))
+        or not (0 <= min_batch_fraction <= 1)
+    ):
+        raise DatasetError("min_batch_fraction must be a number in [0, 1]")
+    train_samples = samples(selected_train)
+    minimum = batch_size * min_batch_fraction
+    if len(train_samples) < minimum:
+        raise DatasetError(
+            "training.min_batch_fraction leaves no minibatch. Reduce batch_size"
+        )
+    drop_last = drop_last or 0 < len(train_samples) % batch_size < minimum
+    if drop_last and len(train_samples) < batch_size:
+        raise DatasetError(
+            "training.drop_last leaves no minibatch. Reduce batch_size or disable drop_last"
+        )
+    training = TrainingLoaders(
         train=PyGDataLoader(
             train_samples,
             batch_size=batch_size,
-            shuffle=True,
+            shuffle=shuffle,
             generator=train_generator,
             num_workers=num_workers,
-            drop_last=False,
+            drop_last=drop_last,
         ),
         train_eval=PyGDataLoader(
-            samples(splits.train),
+            train_samples,
             batch_size=batch_size,
             shuffle=False,
             num_workers=num_workers,
@@ -355,6 +400,13 @@ def build_dataloaders(
             num_workers=num_workers,
             drop_last=False,
         ),
+    )
+    if not include_test:
+        return training
+    return DataLoaders(
+        training.train,
+        training.train_eval,
+        training.validation,
         test=PyGDataLoader(
             samples(splits.test),
             batch_size=batch_size,
@@ -474,7 +526,7 @@ def _parse_targets(
             continue
         try:
             if isinstance(raw_value, bool):
-                raise ValueError
+                raise TypeError
             parsed = float(str(raw_value).strip())
         except (TypeError, ValueError) as exc:
             raise DatasetError(

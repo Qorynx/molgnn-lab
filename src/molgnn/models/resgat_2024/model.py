@@ -14,10 +14,11 @@ from .layers import GATEConv, ResGATBlock
 
 
 class _PredictionHead(nn.Module):
-    """One source-aligned task-specific three-layer prediction head."""
+    """One task-specific head with profile-dependent second activation."""
 
-    def __init__(self, input_dim: int) -> None:
+    def __init__(self, input_dim: int, activate_second: bool = True) -> None:
         super().__init__()
+        self.activate_second = activate_second
         hidden_dim = input_dim // 2
         self.fc1 = nn.Linear(input_dim, input_dim)
         self.fc2 = nn.Linear(input_dim, hidden_dim)
@@ -25,8 +26,8 @@ class _PredictionHead(nn.Module):
 
     def forward(self, graph_repr: Tensor) -> Tensor:
         hidden = F.relu(self.fc1(graph_repr))
-        hidden = F.relu(self.fc2(hidden))
-        return self.out(hidden)
+        hidden = self.fc2(hidden)
+        return self.out(F.relu(hidden) if self.activate_second else hidden)
 
 
 class ResGAT(BaseMolecularModel):
@@ -44,6 +45,8 @@ class ResGAT(BaseMolecularModel):
     """
 
     required_batch_fields = ("x", "edge_index", "edge_attr", "batch")
+    shortcut_slope = 0.2
+    activate_second = True
 
     def __init__(
         self,
@@ -111,6 +114,7 @@ class ResGAT(BaseMolecularModel):
                         out_dim,
                         edge_dim=bond_dim,
                         add_self_loops=False,
+                        negative_slope=self.shortcut_slope,
                     )
                 )
             else:
@@ -122,23 +126,19 @@ class ResGAT(BaseMolecularModel):
         # Final heads: global max-pool then one independent 3-layer MLP per task.
         final_dim = embed_sizes[-1]
         self.task_heads = nn.ModuleList(
-            _PredictionHead(final_dim) for _ in range(num_targets)
+            _PredictionHead(final_dim, self.activate_second) for _ in range(num_targets)
         )
 
     def forward(self, batch: Batch) -> Tensor:
         """Return raw regression values or binary classification logits."""
 
-        x, edge_index, edge_attr, graph_batch, num_graphs = self._validate_batch(
-            batch
-        )
+        x, edge_index, edge_attr, graph_batch, num_graphs = self._validate_batch(batch)
 
         # Initial projection.
         x = self.relu(self.input_conv(x, edge_index, edge_attr))
 
         # Block sets with between-block / within-block residuals.
-        for blocks, shortcut in zip(
-            self.block_sets, self.shortcut_gats, strict=True
-        ):
+        for blocks, shortcut in zip(self.block_sets, self.shortcut_gats, strict=True):
             for blk_idx, block in enumerate(blocks):
                 residual = (
                     shortcut(x, edge_index, edge_attr)
@@ -147,9 +147,6 @@ class ResGAT(BaseMolecularModel):
                 )
                 x = self.relu(residual + block(x, edge_index, edge_attr))
 
-        # The paper's FC block applies ReLU after both hidden layers. The final
-        # layer stays linear because the shared BCE-with-logits loss expects raw
-        # logits for classification.
         graph_repr = global_max_pool(x, graph_batch, size=num_graphs)
         return torch.cat([head(graph_repr) for head in self.task_heads], dim=-1)
 
@@ -183,13 +180,9 @@ class ResGAT(BaseMolecularModel):
                 "batch.edge_index must have shape [2, E] and dtype torch.long"
             )
         if edge_attr.shape != (edge_index.shape[1], self.bond_dim):
-            raise ValueError(
-                f"batch.edge_attr must have shape [E, {self.bond_dim}]"
-            )
+            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
         if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError(
-                "batch.edge_attr must contain finite torch.float32 values"
-            )
+            raise ValueError("batch.edge_attr must contain finite torch.float32 values")
         if edge_index.shape[1] and (
             edge_index.min().item() < 0 or edge_index.max().item() >= x.shape[0]
         ):

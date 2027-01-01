@@ -28,6 +28,9 @@ class SchNet(BaseMolecularModel):
     architectures but are not inputs to SchNet.
     """
 
+    rbf_cutoff = SCHNET_CUTOFF
+    neighbor_cutoff = SCHNET_CUTOFF
+    rbf_class = GaussianRBF
     required_batch_fields = (
         "atomic_number",
         "pos",
@@ -64,10 +67,10 @@ class SchNet(BaseMolecularModel):
         self.num_filters = num_filters
         self.readout = readout
         self.max_atomic_number = max_atomic_number
-        self.cutoff = SCHNET_CUTOFF
+        self.cutoff = self.neighbor_cutoff
 
         self.atom_embedding = nn.Embedding(max_atomic_number + 1, hidden_dim)
-        self.rbf = GaussianRBF(SCHNET_CUTOFF, SCHNET_RBF_GAP, SCHNET_RBF_GAMMA)
+        self.rbf = self.rbf_class(self.rbf_cutoff, SCHNET_RBF_GAP, SCHNET_RBF_GAMMA)
         self.interactions = nn.ModuleList(
             InteractionBlock(hidden_dim, num_filters, self.rbf.num_rbf)
             for _ in range(num_interactions)
@@ -95,7 +98,7 @@ class SchNet(BaseMolecularModel):
         features = self.atom_embedding(atomic_number)
         for interaction in self.interactions:
             features = interaction(features, edge_index, radial_basis)
-        atom_outputs = self.output_network(features)
+        atom_outputs = self._atom_outputs(features, atomic_number)
         return scatter(
             atom_outputs,
             graph_batch,
@@ -104,10 +107,15 @@ class SchNet(BaseMolecularModel):
             reduce=self.readout,
         )
 
+    def _atom_outputs(self, features: Tensor, atomic_number: Tensor) -> Tensor:
+        return self.output_network(features)
+
     def _validate_batch(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        values = tuple(getattr(batch, name, None) for name in self.required_batch_fields)
+        values = tuple(
+            getattr(batch, name, None) for name in self.required_batch_fields
+        )
         if not all(isinstance(value, Tensor) for value in values):
             names = ", ".join(self.required_batch_fields)
             raise ValueError(f"batch must provide {names} tensors")
@@ -159,10 +167,14 @@ class SchNet(BaseMolecularModel):
             raise ValueError("batch.schnet_edge_index must not contain duplicate edges")
         reverse = target * pos.shape[0] + source
         if not bool(torch.isin(reverse, encoded).all()):
-            raise ValueError("batch.schnet_edge_index must contain reciprocal radius edges")
+            raise ValueError(
+                "batch.schnet_edge_index must contain reciprocal radius edges"
+            )
         distances = torch.linalg.vector_norm(pos[source] - pos[target], dim=-1)
         if bool((distances > self.cutoff).any()):
-            raise ValueError("batch.schnet_edge_index contains an edge beyond the fixed cutoff")
+            raise ValueError(
+                "batch.schnet_edge_index contains an edge beyond the fixed cutoff"
+            )
 
 
 def _positive_int(value: int, field: str) -> None:

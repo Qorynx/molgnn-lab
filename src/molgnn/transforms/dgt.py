@@ -43,7 +43,9 @@ class DGTData(MolecularData):
         return super().__inc__(key, value, *args, **kwargs)
 
 
-def add_dgt_inputs(data: MolecularData) -> DGTData:
+def add_dgt_inputs(
+    data: MolecularData, *, max_distance: int = 8, walk_steps: int = 16
+) -> DGTData:
     """Attach DGT's line-graph, SPDE and RWSE fields to one unbatched sample."""
 
     sample = _sample_id(data)
@@ -55,7 +57,9 @@ def add_dgt_inputs(data: MolecularData) -> DGTData:
     x = getattr(data, "x", None)
     edge_index = getattr(data, "edge_index", None)
     if not isinstance(x, Tensor) or x.ndim != 2 or x.shape[0] < 1:
-        raise TransformError(f"sample {sample} requires a non-empty atom feature matrix")
+        raise TransformError(
+            f"sample {sample} requires a non-empty atom feature matrix"
+        )
     if not isinstance(edge_index, Tensor) or edge_index.shape[0] != 2:
         raise TransformError(f"sample {sample} requires a [2, E] edge_index")
 
@@ -64,25 +68,25 @@ def add_dgt_inputs(data: MolecularData) -> DGTData:
     undirected = edge_index[:, undirected_mask]  # [2, M']
     num_bonds = int(undirected.shape[1])
 
-    # --- line-graph topology ---
+    # line-graph topology
     e2e_edge_index, e2e_node_index = _line_graph_topology(edge_index)
 
-    # --- atom-graph SPDE ---
+    # atom-graph SPDE
     spd_index, spd_lengths = _shortest_paths(
-        edge_index, num_nodes=num_atoms, spd_max_length=8
+        edge_index, num_nodes=num_atoms, spd_max_length=max_distance
     )
 
-    # --- bond-graph SPDE ---
+    # bond-graph SPDE
     e2e_spd_index, e2e_spd_lengths = _shortest_paths(
-        e2e_edge_index, num_nodes=num_bonds, spd_max_length=8
+        e2e_edge_index, num_nodes=num_bonds, spd_max_length=max_distance
     )
 
-    # --- RWSE (flattened all-pairs P^k[i, j], row-major per graph) ---
+    # RWSE (flattened all-pairs P^k[i, j], row-major per graph)
     rwse = pairwise_random_walk_landing_probs(
-        edge_index, num_nodes=num_atoms, steps=16
+        edge_index, num_nodes=num_atoms, steps=walk_steps
     )
     e2e_rwse = pairwise_random_walk_landing_probs(
-        e2e_edge_index, num_nodes=num_bonds, steps=16
+        e2e_edge_index, num_nodes=num_bonds, steps=walk_steps
     )
 
     e_batch = torch.zeros((num_bonds,), dtype=torch.long, device=x.device)
@@ -155,9 +159,7 @@ def _shortest_paths(
     if edge_index.numel() == 0:
         adjacency = edge_index.new_zeros((num_nodes, num_nodes))
     else:
-        adjacency = to_dense_adj(
-            edge_index, max_num_nodes=num_nodes
-        ).squeeze(0).long()
+        adjacency = to_dense_adj(edge_index, max_num_nodes=num_nodes).squeeze(0).long()
     if adjacency.ndim != 2:
         adjacency = adjacency.unsqueeze(0)
 
@@ -192,9 +194,7 @@ def pairwise_random_walk_landing_probs(
             dtype=torch.float32,
             device=edge_index.device,
         )
-    adjacency = to_dense_adj(
-        edge_index, max_num_nodes=num_nodes
-    ).squeeze(0).float()
+    adjacency = to_dense_adj(edge_index, max_num_nodes=num_nodes).squeeze(0).float()
     if adjacency.ndim != 2:
         adjacency = adjacency.unsqueeze(0)
     degree = adjacency.sum(dim=-1, keepdim=True)

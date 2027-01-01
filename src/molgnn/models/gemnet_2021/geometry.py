@@ -39,7 +39,9 @@ def quadruplet_geometry(
     expected_b = interaction_source[interaction]
     expected_a = interaction_target[interaction]
     if not torch.equal(b, expected_b) or not torch.equal(a, expected_a):
-        raise ValueError("GemNet quadruplet references disagree with the interaction edge")
+        raise ValueError(
+            "GemNet quadruplet references disagree with the interaction edge"
+        )
 
     vector_ac = pos[c] - pos[a]
     vector_ab = pos[b] - pos[a]

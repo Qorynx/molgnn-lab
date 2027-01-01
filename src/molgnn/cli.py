@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
@@ -12,6 +13,8 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from . import __version__
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from .registry import ModelSpec
@@ -61,15 +64,61 @@ def build_parser() -> argparse.ArgumentParser:
         "--config", required=True, help="Path to YAML config."
     )
     benchmark_parser.set_defaults(handler=_benchmark)
-    benchmark_parser.add_argument("--families", nargs="+", help="Override model selection by family (union).")
-    benchmark_parser.add_argument("--dry-run", action="store_true", help="Show selected models without loading data or training.")
+    benchmark_parser.add_argument(
+        "--families", nargs="+", help="Override model selection by family (union)."
+    )
+    benchmark_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show selected models without loading data or training.",
+    )
 
-    list_parser = subparsers.add_parser("list-models", help="List models and their taxonomy labels.")
+    tune_parser = subparsers.add_parser(
+        "tune", help="Fit a development cohort without evaluating test."
+    )
+    tune_parser.add_argument("--config", required=True)
+    tune_mode = tune_parser.add_mutually_exclusive_group()
+    tune_mode.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue an interrupted campaign from its first unfinished model and seed.",
+    )
+    tune_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate the tuning policy and show each effective recipe before reading data.",
+    )
+    tune_parser.set_defaults(handler=_benchmark, families=None, phase="tune")
+
+    lock_parser = subparsers.add_parser(
+        "lock-selection", help="Lock all completed runs in a tune campaign."
+    )
+    lock_parser.add_argument("--run-root", required=True)
+    lock_parser.set_defaults(handler=_lock_selection)
+
+    evaluate_parser = subparsers.add_parser(
+        "evaluate-locked", help="Evaluate every run in a selection lock once."
+    )
+    evaluate_parser.add_argument("--selection", required=True)
+    evaluate_parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue pending runs under the original selection lock.",
+    )
+    evaluate_parser.set_defaults(handler=_evaluate_locked)
+
+    list_parser = subparsers.add_parser(
+        "list-models", help="List models and their taxonomy labels."
+    )
     list_parser.add_argument("--families", nargs="+")
-    list_parser.add_argument("--format", dest="output_format", choices=("text", "json"), default="text")
+    list_parser.add_argument(
+        "--format", dest="output_format", choices=("text", "json"), default="text"
+    )
     list_parser.set_defaults(handler=_list_models)
 
-    families_parser = subparsers.add_parser("list-families", help="List overlapping architecture families.")
+    families_parser = subparsers.add_parser(
+        "list-families", help="List overlapping architecture families."
+    )
     families_parser.set_defaults(handler=_list_families)
 
     describe_parser = subparsers.add_parser(
@@ -78,6 +127,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     describe_parser.add_argument(
         "--model", required=True, help="Registered model name."
+    )
+    describe_parser.add_argument(
+        "--profile", default="legacy_canonical_v1", help="Method profile name."
     )
     describe_parser.add_argument(
         "--format",
@@ -96,7 +148,9 @@ def build_parser() -> argparse.ArgumentParser:
     smoke_selection.add_argument("--models", nargs="+")
     smoke_selection.add_argument("--families", nargs="+")
     smoke_parser.add_argument("--epochs", type=int, default=1)
-    smoke_parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
+    smoke_parser.add_argument(
+        "--device", choices=("cpu", "cuda", "auto"), default="cpu"
+    )
     smoke_parser.add_argument("--output-dir", default="runs/moleculenet_smoke")
     smoke_parser.set_defaults(handler=_moleculenet_smoke)
 
@@ -164,19 +218,43 @@ def _benchmark(args: argparse.Namespace) -> int:
         if args.families is not None:
             specs = resolve_benchmark_models(None, families=args.families)
             selected = {spec.name for spec in specs}
-            config = replace(config, models=None, model_families=tuple(args.families),
-                             model_overrides=MappingProxyType({
-                                 name: override for name, override in config.model_overrides.items()
-                                 if name in selected
-                             }))
+            config = replace(
+                config,
+                models=None,
+                model_families=tuple(args.families),
+                model_overrides=MappingProxyType(
+                    {
+                        name: override
+                        for name, override in config.model_overrides.items()
+                        if name in selected
+                    }
+                ),
+            )
         else:
-            specs = resolve_benchmark_models(config.models, families=config.model_families)
+            specs = resolve_benchmark_models(
+                config.models, families=config.model_families
+            )
         _validate_selected_overrides(config, specs)
         if args.dry_run:
-            print(json.dumps({"families": config.model_families,
-                              "models": [spec.name for spec in specs]}, indent=2))
+            from .run_preparation import _validate_tuning_config, preview_methods
+
+            if getattr(args, "phase", "exploratory") == "tune":
+                _validate_tuning_config(config, specs, None)
+            print(
+                json.dumps(
+                    {
+                        "families": config.model_families,
+                        "models": [spec.name for spec in specs],
+                        "methods": preview_methods(config, specs),
+                    },
+                    indent=2,
+                )
+            )
             return 0
-        result = run_benchmark(config)
+        if getattr(args, "phase", "exploratory") == "tune":
+            result = run_benchmark(config, phase="tune", resume=args.resume)
+        else:
+            result = run_benchmark(config)
     except (ConfigError, ValueError, RuntimeError, OSError) as exc:
         print(f"Benchmark error: {exc}", file=sys.stderr)
         return 2
@@ -192,6 +270,31 @@ def _benchmark(args: argparse.Namespace) -> int:
         )
     if result.aggregate_path is not None:
         print(f"Aggregate: {result.aggregate_path}")
+    return 1 if result.failed else 0
+
+
+def _lock_selection(args: argparse.Namespace) -> int:
+    from .selection import lock_selection
+
+    try:
+        path = lock_selection(args.run_root)
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"Selection error: {exc}", file=sys.stderr)
+        return 2
+    print(f"Locked selection: {path}")
+    return 0
+
+
+def _evaluate_locked(args: argparse.Namespace) -> int:
+    from .locked_evaluation import evaluate_locked
+
+    try:
+        result = evaluate_locked(args.selection, resume=args.resume)
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"Locked evaluation error: {exc}", file=sys.stderr)
+        return 2
+    print(f"Completed: {result.completed}; failed: {result.failed}")
+    print(f"Evaluation: {result.summary_path}")
     return 1 if result.failed else 0
 
 
@@ -214,6 +317,7 @@ def _validate_config(args: argparse.Namespace) -> int:
 
 def _describe_model(args: argparse.Namespace) -> int:
     """Print a model's runtime integration contract."""
+    from .methods import runtime_spec, select_method_profile
     from .models.registration import register_builtin_models
     from .registry import RegistryError, get_model_spec
 
@@ -221,7 +325,9 @@ def _describe_model(args: argparse.Namespace) -> int:
         # Normal package import stays lightweight; architecture modules are only
         # imported when a user explicitly asks to inspect a model.
         register_builtin_models()
-        spec = get_model_spec(args.model)
+        spec = select_method_profile(get_model_spec(args.model), args.profile)
+        if spec.selected_profile is not None:
+            spec = runtime_spec(spec, spec.default_parameters)
     except RegistryError as exc:
         print(f"Model description error: {exc}", file=sys.stderr)
         return 2
@@ -245,7 +351,10 @@ def _moleculenet_smoke(args: argparse.Namespace) -> int:
             from .registry import resolve_benchmark_models
 
             register_builtin_models()
-            model_names = [spec.name for spec in resolve_benchmark_models(None, families=args.families)]
+            model_names = [
+                spec.name
+                for spec in resolve_benchmark_models(None, families=args.families)
+            ]
         result = run_moleculenet_smoke(
             args.output_dir,
             epochs=args.epochs,
@@ -289,7 +398,10 @@ def _list_models(args: argparse.Namespace) -> int:
 
 def _runtime_model_contract(spec: ModelSpec) -> dict[str, object]:
     """Convert runtime registry metadata to a stable CLI-friendly mapping."""
+    from .methods import describe_method
+
     return {
+        "method": describe_method(spec),
         "name": spec.name,
         "required_batch_fields": list(spec.required_batch_fields),
         "optional_batch_fields": list(spec.optional_batch_fields),
@@ -306,6 +418,16 @@ def _runtime_model_contract(spec: ModelSpec) -> dict[str, object]:
 def _format_model_description(description: dict[str, object]) -> str:
     """Render one runtime contract in a concise, stable text layout."""
     lines = [f"Model: {description['name']}"]
+    method = description["method"]
+    if isinstance(method, dict):
+        lines.append(f"Profile: {method['profile_id']}")
+        lines.append(
+            "Available profiles: " + _format_inline_items(method["available_profiles"])
+        )
+        if method["preset"] is not None:
+            lines.append(f"Objective: {method['objective_id']}")
+            lines.append(f"Target execution: {method['target_execution']}")
+            lines.append("Preset: " + json.dumps(method["preset"], sort_keys=True))
     lines.append(
         "Required batch fields: "
         + _format_inline_items(description["required_batch_fields"])
@@ -357,6 +479,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return int(handler(args))
-    except Exception as exc:
-        print(f"Unexpected error: {exc}", file=sys.stderr)
+    except Exception:
+        logger.exception("Unexpected error")
         return 1

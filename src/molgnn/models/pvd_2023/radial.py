@@ -33,9 +33,7 @@ class CosineCutoff(nn.Module):
                 * (distances < self.cutoff_upper).to(distances.dtype)
                 * (distances > self.cutoff_lower).to(distances.dtype)
             )
-        cutoffs = 0.5 * (
-            torch.cos(distances * math.pi / self.cutoff_upper) + 1.0
-        )
+        cutoffs = 0.5 * (torch.cos(distances * math.pi / self.cutoff_upper) + 1.0)
         return cutoffs * (distances < self.cutoff_upper).to(distances.dtype)
 
 
@@ -85,10 +83,7 @@ class ExpNormalSmearing(nn.Module):
         return self.cutoff_fn(expanded) * torch.exp(
             -self.betas
             * (
-                torch.exp(
-                    self.alpha * (-expanded + self.cutoff_lower)
-                )
-                - self.means
+                torch.exp(self.alpha * (-expanded + self.cutoff_lower)) - self.means
             ).square()
         )
 

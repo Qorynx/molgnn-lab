@@ -109,17 +109,13 @@ class InteractionBlock(nn.Module):
         self.lin_sbf1 = nn.Linear(
             num_spherical * num_radial, basis_emb_size_angle, bias=False
         )
-        self.lin_sbf2 = nn.Linear(
-            basis_emb_size_angle, int_emb_size, bias=False
-        )
+        self.lin_sbf2 = nn.Linear(basis_emb_size_angle, int_emb_size, bias=False)
         self.lin_t1 = nn.Linear(
             num_spherical * num_spherical * num_radial,
             basis_emb_size_torsion,
             bias=False,
         )
-        self.lin_t2 = nn.Linear(
-            basis_emb_size_torsion, int_emb_size, bias=False
-        )
+        self.lin_t2 = nn.Linear(basis_emb_size_torsion, int_emb_size, bias=False)
         self.lin_rbf = nn.Linear(num_radial, hidden_channels, bias=False)
 
         self.lin_kj = nn.Linear(hidden_channels, hidden_channels)
@@ -246,7 +242,10 @@ class OutputBlock(nn.Module):
         self.output_init = output_init
         self.lin_up = nn.Linear(hidden_channels, out_emb_channels)
         self.lins = nn.ModuleList(
-            [nn.Linear(out_emb_channels, out_emb_channels) for _ in range(num_output_layers)]
+            [
+                nn.Linear(out_emb_channels, out_emb_channels)
+                for _ in range(num_output_layers)
+            ]
         )
         self.lin = nn.Linear(out_emb_channels, out_channels, bias=False)
         self.reset_parameters()
@@ -261,9 +260,7 @@ class OutputBlock(nn.Module):
         elif self.output_init == "glorot_orthogonal":
             glorot_orthogonal(self.lin.weight, scale=2.0)
 
-    def forward(
-        self, e2: Tensor, edge_index: Tensor, num_nodes: int
-    ) -> Tensor:
+    def forward(self, e2: Tensor, edge_index: Tensor, num_nodes: int) -> Tensor:
         """Return ``[num_nodes, out_channels]`` atom-wise targets."""
 
         v = scatter(e2, edge_index[1], dim=0, dim_size=num_nodes, reduce="sum")

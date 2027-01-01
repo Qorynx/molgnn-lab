@@ -13,13 +13,14 @@ from torch import Tensor, nn
 class GaussianRadialBasis(nn.Module):
     """Learnable Gaussian basis matching the author's QM9 source path."""
 
-    def __init__(self, num_basis: int, cutoff: float) -> None:
+    def __init__(self, num_basis: int, cutoff: float, *, pi: float = math.pi) -> None:
         super().__init__()
         if num_basis < 1:
             raise ValueError("num_basis must be positive")
         if cutoff <= 0.0:
             raise ValueError("cutoff must be positive")
         self.num_basis = num_basis
+        self.normalizer = math.sqrt(2.0 * pi)
         self.cutoff = float(cutoff)
         self.mean = nn.Parameter(torch.empty(1, num_basis))
         self.std = nn.Parameter(torch.empty(1, num_basis))
@@ -36,8 +37,32 @@ class GaussianRadialBasis(nn.Module):
         normalized = normalized.expand(-1, self.num_basis)
         std = self.std.abs() + 1e-5
         return torch.exp(-0.5 * ((normalized - self.mean) / std).square()) / (
-            math.sqrt(2.0 * math.pi) * std
+            self.normalizer * std
         )
+
+
+class OCPSphericalBessel(nn.Module):
+    """OCP 0.0.3 GemNet basis with a polynomial envelope of exponent five."""
+
+    def __init__(self, num_basis: int, cutoff: float):
+        super().__init__()
+        from ..gemnet_2021.basis import PolynomialEnvelope
+
+        self.scale = 1.0 / cutoff
+        self.normalizer = math.sqrt(2.0 / cutoff**3)
+        self.frequencies = nn.Parameter(
+            math.pi * torch.arange(1, num_basis + 1, dtype=torch.float32)
+        )
+        self.envelope = PolynomialEnvelope(5)
+
+    def forward(self, distances: Tensor) -> Tensor:
+        scaled = distances * self.scale
+        wave = (
+            self.normalizer
+            / scaled[:, None]
+            * torch.sin(self.frequencies * scaled[:, None])
+        )
+        return self.envelope(scaled)[:, None] * wave
 
 
 class RadialProfile(nn.Module):
@@ -46,7 +71,9 @@ class RadialProfile(nn.Module):
     def __init__(self, channels: Sequence[int]) -> None:
         super().__init__()
         if len(channels) < 2 or any(channel < 1 for channel in channels):
-            raise ValueError("radial profile needs at least two positive channel counts")
+            raise ValueError(
+                "radial profile needs at least two positive channel counts"
+            )
         layers: list[nn.Module] = []
         for index, (in_features, out_features) in enumerate(pairwise(channels)):
             final = index == len(channels) - 2
@@ -64,7 +91,9 @@ class RadialProfile(nn.Module):
         if scale.shape != self.offset.shape:
             raise ValueError("radial output scale must match the profile output width")
         final_linear = self.net[-1]
-        if not isinstance(final_linear, nn.Linear):  # pragma: no cover - construction invariant
+        if not isinstance(
+            final_linear, nn.Linear
+        ):  # pragma: no cover - construction invariant
             raise TypeError("radial profile must end with nn.Linear")
         with torch.no_grad():
             final_linear.weight.mul_(scale[:, None])

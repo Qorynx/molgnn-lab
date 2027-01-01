@@ -16,7 +16,6 @@ from torch import Tensor, nn
 
 from .constants import DIMENET_CUTOFF, DIMENET_ENVELOPE_P
 
-
 _SMALL_DISTANCE = 1e-4
 
 

@@ -89,7 +89,10 @@ class OrderInteraction(nn.Module):
             messages, target, dim=0, dim_size=states.shape[0], reduce="sum"
         )
         update = self.mixing(
-            torch.cat((self.destination_projection(states), domestic, foreign_messages), dim=-1)
+            torch.cat(
+                (self.destination_projection(states), domestic, foreign_messages),
+                dim=-1,
+            )
         )
         for residual in self.interaction_residuals:
             update = residual(update)
@@ -118,7 +121,9 @@ class HeterogeneousInteractionBlock(nn.Module):
         body_edge_features: Tensor,
     ) -> tuple[Tensor, Tensor]:
         atom_foreign = scatter(
-            self.atom_interaction.foreign_projection(body_states).repeat_interleave(2, dim=0),
+            self.atom_interaction.foreign_projection(body_states).repeat_interleave(
+                2, dim=0
+            ),
             body_atom_index.t().reshape(-1),
             dim=0,
             dim_size=atom_states.shape[0],
@@ -148,6 +153,8 @@ class HeterogeneousInteractionBlock(nn.Module):
             body_foreign,
         )
         return new_atoms, new_bodies
+
+
 class SafeBatchNorm1d(nn.BatchNorm1d):
     """BatchNorm with running-stat fallback for a one-graph training batch."""
 

@@ -42,13 +42,19 @@ class MultiHeadTripletAttention(nn.Module):
 
         _validate_layer_inputs(x, edge_index, edge_attr, self.hidden_dim, self.bond_dim)
         num_nodes = x.shape[0]
-        projected_nodes = (x @ self.node_weight).view(num_nodes, self.heads, self.hidden_dim)
+        projected_nodes = (x @ self.node_weight).view(
+            num_nodes, self.heads, self.hidden_dim
+        )
         source, target = edge_index
 
         if edge_index.shape[1]:
-            projected_edges = (edge_attr @ self.edge_weight).view(-1, self.heads, self.hidden_dim)
+            projected_edges = (edge_attr @ self.edge_weight).view(
+                -1, self.heads, self.hidden_dim
+            )
+            senders = projected_nodes.index_select(0, source)
+            receivers = projected_nodes.index_select(0, target)
             triplets = torch.cat(
-                (projected_nodes[target], projected_edges, projected_nodes[source]),
+                (receivers, projected_edges, senders),
                 dim=-1,
             )
             scores = F.leaky_relu(
@@ -56,7 +62,7 @@ class MultiHeadTripletAttention(nn.Module):
                 negative_slope=0.2,
             )
             weights = softmax(scores, target, num_nodes=num_nodes)
-            edge_messages = weights.unsqueeze(-1) * projected_edges * projected_nodes[source]
+            edge_messages = weights.unsqueeze(-1) * projected_edges * senders
             messages = scatter(
                 edge_messages,
                 target,
@@ -94,7 +100,9 @@ class TripletMessageBlock(nn.Module):
         recurrent_hidden = x.unsqueeze(0)
         for _ in range(self.num_timesteps):
             message = F.celu(self.attention(message_state, edge_index, edge_attr))
-            gru_output, recurrent_hidden = self.gru(message.unsqueeze(0), recurrent_hidden)
+            gru_output, recurrent_hidden = self.gru(
+                message.unsqueeze(0), recurrent_hidden
+            )
             message_state = self.layer_norm(gru_output.squeeze(0))
         return message_state
 

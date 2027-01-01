@@ -36,6 +36,7 @@ class FragNetLayerA(nn.Module):
         num_heads: int,
         bond_edge_in: int = 1,
         fbond_edge_in: int = 6,
+        directed_connections: bool = False,
     ) -> None:
         super().__init__()
 
@@ -67,11 +68,11 @@ class FragNetLayerA(nn.Module):
         self.frag_out_per_head = frag_out // num_heads
         self.edge_out_per_head = edge_out // num_heads
 
-        # Initial / inter-stage embeddings (used by the encoder's first layer and
-        # by subsequent layers respectively).
-        self.atom_embed = nn.Linear(atom_in, atom_out)
-        self.frag_embed = nn.Linear(frag_in, frag_out)
-        self.edge_embed = nn.Linear(edge_in, edge_out)
+        self.directed_connections = directed_connections
+        if not directed_connections:
+            self.atom_embed = nn.Linear(atom_in, atom_out)
+            self.frag_embed = nn.Linear(frag_in, frag_out)
+            self.edge_embed = nn.Linear(edge_in, edge_out)
 
         # Per-head edge-feature embeddings for the line graph and fragment-bond
         # graph.
@@ -94,6 +95,8 @@ class FragNetLayerA(nn.Module):
             torch.empty(num_heads, 2 * self.atom_out_per_head + edge_out)
         )
 
+        if directed_connections:
+            nn.init.xavier_uniform_(self.projection_b.weight, gain=1.414)
         for tensor in (self.a_b, self.f_a_b, self.a, self.f):
             nn.init.xavier_uniform_(tensor, gain=1.414)
 
@@ -124,12 +127,14 @@ class FragNetLayerA(nn.Module):
         num_bonds = node_features_bond_graph.size(0)
         num_connections = node_features_fbond_graph.size(0)
 
-        # ----- 1. Bond (line) graph GAT. -----
+        # 1. Bond (line) graph GAT.
         target_b, source_b = edge_index_bonds_graph[0], edge_index_bonds_graph[1]
         node_feats_b = self.projection_b(node_features_bond_graph).view(
             num_bonds, self.num_heads, self.edge_out_per_head
         )
-        ea_bonds = self.edge_attr_bond_embed(edge_attr_bonds)  # [E_b, edge_out_per_head]
+        ea_bonds = self.edge_attr_bond_embed(
+            edge_attr_bonds
+        )  # [E_b, edge_out_per_head]
         ea_bonds = ea_bonds.unsqueeze(1).expand(-1, self.num_heads, -1)
         target_features_b = node_feats_b[target_b]
         source_features_b = node_feats_b[source_b]
@@ -142,7 +147,7 @@ class FragNetLayerA(nn.Module):
             bond_messages, target_b, dim=0, dim_size=num_bonds, reduce="sum"
         ).view(num_bonds, self.edge_out)
 
-        # ----- 2. Atom-graph GAT (with self-loops). -----
+        # 2. Atom-graph GAT (with self-loops).
         edge_index_with_self, _ = add_self_loops(edge_index, num_nodes=num_atoms)
         self_loop_attr = torch.zeros(
             num_atoms, self.edge_out, dtype=edge_attr.dtype, device=edge_attr.device
@@ -166,15 +171,16 @@ class FragNetLayerA(nn.Module):
             atom_messages, target_a, dim=0, dim_size=num_atoms, reduce="sum"
         ).view(num_atoms, self.atom_out)
 
-        # ----- 3. Pool atom -> fragment via atom_to_fragment assignment. -----
+        # 3. Pool atom -> fragment via atom_to_fragment assignment.
         x_frags_pooled = scatter(
             x_atoms_new, atom_to_frag_ids, dim=0, dim_size=num_fragments, reduce="sum"
         )
 
-        # ----- 4. Fragment-bond (bipartite) graph GAT. -----
-        # Transform builds edge_index_fbonds as [source=connection, target=fragment].
-        source_fb = edge_index_fbonds[0]
-        target_fb = edge_index_fbonds[1]
+        # Both endpoints index connection nodes. EXP1s stores target first.
+        if self.directed_connections:
+            target_fb, source_fb = edge_index_fbonds
+        else:
+            source_fb, target_fb = edge_index_fbonds
         node_feats_fb = self.projection_fb(node_features_fbond_graph).view(
             num_connections, self.num_heads, self.edge_out_per_head
         )
@@ -193,19 +199,16 @@ class FragNetLayerA(nn.Module):
             fbond_messages, target_fb, dim=0, dim_size=num_connections, reduce="sum"
         ).view(num_connections, self.edge_out)
 
-        # ----- 5. Fragment-graph GAT (fragment-to-fragment edges). -----
-        # frag_index has two directed edges per connection (Begin↔End);
-        # new_fbond_features has one entry per connection, so repeat each
-        # entry twice to align with the message-passing edges.
         if frag_index.shape[1] and num_connections:
             source_f, target_f = frag_index[0], frag_index[1]
             node_feats_f = x_frags_pooled.view(
                 num_fragments, self.num_heads, self.frag_out_per_head
             )
-            new_fbond_repeat = (
-                new_fbond_features.repeat_interleave(2, dim=0)
-                .unsqueeze(1)
-                .expand(-1, self.num_heads, -1)
+            connection_values = new_fbond_features
+            if not self.directed_connections:
+                connection_values = connection_values.repeat_interleave(2, dim=0)
+            new_fbond_repeat = connection_values.unsqueeze(1).expand(
+                -1, self.num_heads, -1
             )
             target_features_f = node_feats_f[target_f]
             source_features_f = node_feats_f[source_f]
@@ -224,7 +227,9 @@ class FragNetLayerA(nn.Module):
                 reduce="sum",
             ).view(num_fragments, self.frag_out)
             incoming = torch.bincount(target_f, minlength=num_fragments) > 0
-            x_frags_new = torch.where(incoming.unsqueeze(-1), x_frags_new, x_frags_pooled)
+            x_frags_new = torch.where(
+                incoming.unsqueeze(-1), x_frags_new, x_frags_pooled
+            )
         else:
             x_frags_new = x_frags_pooled
 

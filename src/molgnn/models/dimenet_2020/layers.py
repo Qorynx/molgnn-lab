@@ -31,16 +31,22 @@ class EmbeddingBlock(nn.Module):
         self.hidden_dim = hidden_dim
         self.max_atomic_number = max_atomic_number
         self.atom_embedding = nn.Embedding(max_atomic_number + 1, hidden_dim)
-        self.radial_projection = nn.Linear(num_radial, hidden_dim, bias=False)
+        self.radial_projection = nn.Linear(
+            num_radial, hidden_dim, bias=self.radial_bias
+        )
         self.message_projection = nn.Linear(3 * hidden_dim, hidden_dim)
         self.activation = nn.SiLU()
         self.reset_parameters()
+
+    radial_bias = False
 
     def reset_parameters(self) -> None:
         """Reset the atom table and dense projections independently."""
 
         nn.init.uniform_(self.atom_embedding.weight, -math.sqrt(3), math.sqrt(3))
         glorot_orthogonal_(self.radial_projection.weight)
+        if self.radial_projection.bias is not None:
+            nn.init.zeros_(self.radial_projection.bias)
         glorot_orthogonal_(self.message_projection.weight)
         nn.init.zeros_(self.message_projection.bias)
 
@@ -197,12 +203,14 @@ class InteractionBlock(nn.Module):
 
         target_messages = self.activation(self.target_projection(messages))
         incoming_messages = self.activation(self.incoming_projection(messages))
-        target_filter = self.radial_projection(target_rbf[idx_ji])
+        filtered = self._filtered_messages(
+            incoming_messages, target_rbf, idx_kj, idx_ji
+        )
         spherical_filter = self.spherical_projection(sbf)
         triplet_messages = torch.einsum(
             "qb,qf,fbh->qh",
             spherical_filter,
-            incoming_messages[idx_kj] * target_filter,
+            filtered,
             self.bilinear,
         )
         aggregated = scatter(
@@ -220,6 +228,11 @@ class InteractionBlock(nn.Module):
         for layer in self.after_skip:
             hidden = layer(hidden)
         return hidden
+
+    def _filtered_messages(
+        self, messages: Tensor, rbf: Tensor, idx_kj: Tensor, idx_ji: Tensor
+    ) -> Tensor:
+        return messages[idx_kj] * self.radial_projection(rbf[idx_ji])
 
 
 class OutputBlock(nn.Module):

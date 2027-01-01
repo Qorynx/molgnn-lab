@@ -14,8 +14,6 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.utils import scatter, to_dense_batch
 
-
-# ---------------------------------------------------------------------------
 # Line-graph utility
 # ---------------------------------------------------------------------------
 
@@ -71,7 +69,6 @@ def compute_reverse_edge_index(edge_index: Tensor) -> Tensor:
     return reverse
 
 
-# ---------------------------------------------------------------------------
 # Self-attention readout
 # ---------------------------------------------------------------------------
 
@@ -79,11 +76,11 @@ def compute_reverse_edge_index(edge_index: Tensor) -> Tensor:
 class SelfAttentionReadout(nn.Module):
     """Shared self-attentive graph readout (Equation 8 in the paper).
 
-    Given per-node embeddings ``H \in R^{N \times d_out}`` and the per-node
+    Given per-node embeddings ``H \\in R^{N \times d_out}`` and the per-node
     graph assignment, computes
 
         S = softmax(W_2 tanh(W_1 H^T))        (one row per attention head)
-        xi = Flatten(S @ H)                   (R^{num_graphs \times r \cdot d_out})
+        xi = Flatten(S @ H)                   (R^{num_graphs \times r \\cdot d_out})
 
     ``W_1`` and ``W_2`` are the **shared** parameters across the node-central
     and edge-central views, exactly as required by Section 3.3. ``S`` is
@@ -113,9 +110,7 @@ class SelfAttentionReadout(nn.Module):
         nn.init.xavier_normal_(self.W_att1)
         nn.init.xavier_normal_(self.W_att2)
 
-    def forward(
-        self, h: Tensor, graph_batch: Tensor, num_graphs: int
-    ) -> Tensor:
+    def forward(self, h: Tensor, graph_batch: Tensor, num_graphs: int) -> Tensor:
         """Return one ``[num_graphs, attn_heads * hidden_dim]`` tensor."""
 
         # Group nodes by graph and pad to ``[num_graphs, max_atoms, hidden]``.
@@ -136,7 +131,6 @@ class SelfAttentionReadout(nn.Module):
         return graph_embed.reshape(num_graphs, self.attn_heads * self.hidden_dim)
 
 
-# ---------------------------------------------------------------------------
 # Cross-dependent message passing hop
 # ---------------------------------------------------------------------------
 
@@ -184,12 +178,8 @@ class MVGNNCrossHop(nn.Module):
         # the atom message and the raw atom features in the bond message; this
         # matches the upstream default (``self.attach_fea = not
         # args.no_attach_fea``).
-        self.W_node = nn.Linear(
-            2 * hidden_dim + bond_dim, hidden_dim, bias=True
-        )
-        self.W_edge = nn.Linear(
-            2 * hidden_dim + atom_dim, hidden_dim, bias=True
-        )
+        self.W_node = nn.Linear(2 * hidden_dim + bond_dim, hidden_dim, bias=True)
+        self.W_edge = nn.Linear(2 * hidden_dim + atom_dim, hidden_dim, bias=True)
         self.act = nn.ReLU()
         self.dropout_layer = (
             nn.Dropout(p=self.dropout_p) if self.dropout_p > 0 else nn.Identity()
@@ -211,7 +201,7 @@ class MVGNNCrossHop(nn.Module):
         src, dst = edge_index[0], edge_index[1]
         num_atoms = atom_h.shape[0]
 
-        # --- Aggregations on the *pre-hop* states ------------------------------
+        # Aggregations on the *pre-hop* states
         # These are what the upstream feeds into the atom one_hop. Atom
         # neighbour sum uses ``scatter(atom_h[src], dst)`` which in the
         # canonical paired graph equals the upstream ``a2a`` aggregation.
@@ -229,11 +219,9 @@ class MVGNNCrossHop(nn.Module):
         )
         # atom_nei_fea[v] = sum of raw atom features over neighbours of v; this
         # only depends on the constant ``x`` so it is safe to compute once.
-        atom_nei_fea = scatter(
-            x[src], dst, dim=0, dim_size=num_atoms, reduce="sum"
-        )
+        atom_nei_fea = scatter(x[src], dst, dim=0, dim_size=num_atoms, reduce="sum")
 
-        # --- Atom update (Eq. 9, top row) --------------------------------------
+        # Atom update (Eq. 9, top row)
         # W_node consumes only the aggregated neighbour messages; ``atom_h``
         # enters via the residual from the input projection.
         node_input = torch.cat(
@@ -243,7 +231,7 @@ class MVGNNCrossHop(nn.Module):
         atom_msg = self.W_node(node_input)
         atom_h_new = self.dropout_layer(self.act(atom_input + atom_msg))
 
-        # --- Aggregations on the *new* atom state ------------------------------
+        # Aggregations on the *new* atom state
         # The upstream bond one_hop receives ``attached_message = atom_message``
         # *after* the atom update, so the atom-neighbour sum and the
         # destination-atom subtraction must both use ``atom_h_new``.
@@ -251,7 +239,7 @@ class MVGNNCrossHop(nn.Module):
             atom_h_new[src], dst, dim=0, dim_size=num_atoms, reduce="sum"
         )
 
-        # --- Bond update (Eq. 9, bottom row) -----------------------------------
+        # Bond update (Eq. 9, bottom row)
         # Paper aggregation: ``AGGedge({h^(k-1)_vw, h^(k-1)_uv, h^(k-1)_u,
         # x_u | u in N_v \ w})``. Upstream realises this as
         # ``a_message[b2a] - rev_message`` where ``a_message = cat(
@@ -272,7 +260,6 @@ class MVGNNCrossHop(nn.Module):
         return atom_h_new, bond_h_new
 
 
-# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 

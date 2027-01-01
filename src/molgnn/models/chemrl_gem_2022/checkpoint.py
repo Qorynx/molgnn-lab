@@ -30,7 +30,9 @@ class _SafePaddleUnpickler(pickle.Unpickler):
             return _reconstruct if name == "_reconstruct" else scalar
         if module == "collections" and name == "OrderedDict":
             return OrderedDict
-        raise ChemRLGEMCheckpointError(f"checkpoint contains disallowed pickle global {module}.{name}")
+        raise ChemRLGEMCheckpointError(
+            f"checkpoint contains disallowed pickle global {module}.{name}"
+        )
 
 
 def _read_paddle_state(path: Path) -> dict[str, np.ndarray]:
@@ -40,15 +42,21 @@ def _read_paddle_state(path: Path) -> dict[str, np.ndarray]:
     except ChemRLGEMCheckpointError:
         raise
     except Exception as exc:
-        raise ChemRLGEMCheckpointError(f"could not safely read Paddle checkpoint: {exc}") from exc
+        raise ChemRLGEMCheckpointError(
+            f"could not safely read Paddle checkpoint: {exc}"
+        ) from exc
     if not isinstance(payload, Mapping):
         raise ChemRLGEMCheckpointError("Paddle checkpoint must contain a mapping")
     result: dict[str, np.ndarray] = {}
     for key, value in payload.items():
         if not isinstance(key, str) or not isinstance(value, np.ndarray):
-            raise ChemRLGEMCheckpointError("Paddle checkpoint contains a non-NumPy tensor")
+            raise ChemRLGEMCheckpointError(
+                "Paddle checkpoint contains a non-NumPy tensor"
+            )
         if value.dtype not in (np.float32, np.float64):
-            raise ChemRLGEMCheckpointError(f"unsupported dtype for tensor {key!r}: {value.dtype}")
+            raise ChemRLGEMCheckpointError(
+                f"unsupported dtype for tensor {key!r}: {value.dtype}"
+            )
         result[key] = value
     if not result:
         raise ChemRLGEMCheckpointError("Paddle checkpoint is empty")
@@ -56,7 +64,7 @@ def _read_paddle_state(path: Path) -> dict[str, np.ndarray]:
 
 
 def _is_paddle_linear_weight(key: str) -> bool:
-    return key.endswith(".mlp.0.weight") or key.endswith(".mlp.2.weight") or key.endswith(".linear_list.0.weight")
+    return key.endswith((".mlp.0.weight", ".mlp.2.weight", ".linear_list.0.weight"))
 
 
 def convert_chemrl_gem_state(
@@ -79,7 +87,9 @@ def convert_chemrl_gem_state(
                 f"incompatible encoder keys; missing={missing}, unexpected={unexpected}"
             )
         for key, target_tensor in target.items():
-            value = torch.from_numpy(np.asarray(source[key])).to(dtype=target_tensor.dtype)
+            value = torch.from_numpy(np.asarray(source[key])).to(
+                dtype=target_tensor.dtype
+            )
             if _is_paddle_linear_weight(key):
                 value = value.t().contiguous()
             if tuple(value.shape) != tuple(target_tensor.shape):
@@ -90,26 +100,44 @@ def convert_chemrl_gem_state(
         return converted, {
             "path": str(checkpoint_path),
             "format": "paddle_state_dict_pickle_numpy",
-            "transposed_linear_weights": sum(_is_paddle_linear_weight(key) for key in target),
+            "transposed_linear_weights": sum(
+                _is_paddle_linear_weight(key) for key in target
+            ),
             "tensor_count": len(converted),
         }
 
     try:
         payload = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     except Exception as exc:
-        raise ChemRLGEMCheckpointError(f"could not load converted checkpoint: {exc}") from exc
+        raise ChemRLGEMCheckpointError(
+            f"could not load converted checkpoint: {exc}"
+        ) from exc
     if isinstance(payload, Mapping) and "state_dict" in payload:
         payload = payload["state_dict"]
-    if not isinstance(payload, Mapping) or not all(isinstance(key, str) and isinstance(value, Tensor) for key, value in payload.items()):
-        raise ChemRLGEMCheckpointError("converted checkpoint must contain a Torch state dictionary")
+    if not isinstance(payload, Mapping) or not all(
+        isinstance(key, str) and isinstance(value, Tensor)
+        for key, value in payload.items()
+    ):
+        raise ChemRLGEMCheckpointError(
+            "converted checkpoint must contain a Torch state dictionary"
+        )
     target = encoder.state_dict()
     if set(payload) != set(target):
-        raise ChemRLGEMCheckpointError("converted checkpoint keys do not exactly match the encoder")
-    converted = {key: value.detach().to(dtype=target[key].dtype, device="cpu") for key, value in payload.items()}
+        raise ChemRLGEMCheckpointError(
+            "converted checkpoint keys do not exactly match the encoder"
+        )
+    converted = {
+        key: value.detach().to(dtype=target[key].dtype, device="cpu")
+        for key, value in payload.items()
+    }
     for key, value in converted.items():
         if tuple(value.shape) != tuple(target[key].shape):
             raise ChemRLGEMCheckpointError(f"shape mismatch for converted tensor {key}")
-    return converted, {"path": str(checkpoint_path), "format": "torch_state_dict", "tensor_count": len(converted)}
+    return converted, {
+        "path": str(checkpoint_path),
+        "format": "torch_state_dict",
+        "tensor_count": len(converted),
+    }
 
 
 def load_chemrl_gem_encoder(encoder: nn.Module, path: str | Path) -> dict[str, object]:
@@ -134,7 +162,11 @@ def convert_chemrl_gem_checkpoint(
     destination = Path(output_path).expanduser().resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     torch.save(state, destination)
-    return {**info, "output_path": str(destination), "output_format": "torch_state_dict"}
+    return {
+        **info,
+        "output_path": str(destination),
+        "output_format": "torch_state_dict",
+    }
 
 
 __all__ = [
@@ -143,4 +175,3 @@ __all__ = [
     "convert_chemrl_gem_state",
     "load_chemrl_gem_encoder",
 ]
-

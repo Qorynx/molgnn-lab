@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from typing import Optional
 
 import torch
 from torch import Tensor, nn
@@ -88,7 +87,7 @@ class GATEConv(MessagePassing):
         edge_attr: Tensor,
         index: Tensor,
         ptr: OptTensor,
-        size_i: Optional[int],
+        size_i: int | None,
     ) -> Tensor:
         x_j = F.leaky_relu_(self.lin1(torch.cat([x_j, edge_attr], dim=-1)))
         alpha_j = (x_j * self.att_l).sum(dim=-1)

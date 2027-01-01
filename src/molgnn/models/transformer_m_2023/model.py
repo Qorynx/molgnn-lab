@@ -22,7 +22,9 @@ from .constants import (
 class _TransformerMEncoderLayer(nn.Module):
     """Pre-norm multi-head self-attention with an additive score bias."""
 
-    def __init__(self, hidden_dim: int, num_heads: int, ffn_dim: int, dropout: float) -> None:
+    def __init__(
+        self, hidden_dim: int, num_heads: int, ffn_dim: int, dropout: float
+    ) -> None:
         super().__init__()
         if hidden_dim % num_heads:
             raise ValueError("hidden_dim must be divisible by num_heads")
@@ -74,6 +76,10 @@ class TransformerM(BaseMolecularModel):
     the shared single-output task contract.
     """
 
+    @staticmethod
+    def uses_geometry(parameters) -> bool:
+        return parameters.get("channel_policy", "2d") == "hybrid"
+
     required_batch_fields = (
         "x",
         "edge_index",
@@ -121,7 +127,9 @@ class TransformerM(BaseMolecularModel):
         if hidden_dim % num_heads:
             raise ValueError("hidden_dim must be divisible by num_heads")
         _dropout(dropout)
-        vocab_sizes = _positive_ints(atom_feature_vocab_sizes, "atom_feature_vocab_sizes")
+        vocab_sizes = _positive_ints(
+            atom_feature_vocab_sizes, "atom_feature_vocab_sizes"
+        )
         if len(vocab_sizes) != ATOM_FEATURE_COUNT:
             raise ValueError(
                 f"atom_feature_vocab_sizes must contain {ATOM_FEATURE_COUNT} entries"
@@ -154,7 +162,9 @@ class TransformerM(BaseMolecularModel):
         self.virtual_token_bias = nn.Parameter(torch.zeros(()))
 
         self.spatial_pos_embedding = nn.Embedding(UNREACHABLE_SPD + 1, num_heads)
-        self.path_type_embedding = nn.Embedding(BOND_TYPE_COUNT + 1, num_heads, padding_idx=0)
+        self.path_type_embedding = nn.Embedding(
+            BOND_TYPE_COUNT + 1, num_heads, padding_idx=0
+        )
         self.path_step_embedding = nn.Embedding(max_path_length, num_heads)
 
         self.atom_type_vocab_size = vocab_sizes[0]
@@ -200,7 +210,9 @@ class TransformerM(BaseMolecularModel):
         del edge_attr
         outputs: list[Tensor] = []
         for graph_index in range(num_graphs):
-            node_ids = torch.nonzero(graph_batch == graph_index, as_tuple=False).flatten()
+            node_ids = torch.nonzero(
+                graph_batch == graph_index, as_tuple=False
+            ).flatten()
             outputs.append(
                 self._forward_graph(
                     x[node_ids],
@@ -234,7 +246,10 @@ class TransformerM(BaseMolecularModel):
     ) -> Tensor:
         node_count = x.shape[0]
         local_map = torch.full(
-            (int(node_ids.max().item()) + 1,), -1, dtype=torch.long, device=node_ids.device
+            (int(node_ids.max().item()) + 1,),
+            -1,
+            dtype=torch.long,
+            device=node_ids.device,
         )
         local_map[node_ids] = torch.arange(node_count, device=node_ids.device)
         pair_mask = torch.isin(pair_index[0], node_ids) & torch.isin(
@@ -244,7 +259,9 @@ class TransformerM(BaseMolecularModel):
         pair_values = spatial_pos[pair_mask]
         pair_ids = local_pair[0] * node_count + local_pair[1]
         if torch.unique(pair_ids).numel() != node_count * node_count:
-            raise ValueError("batch.transformer_m_pair_index must enumerate every ordered pair")
+            raise ValueError(
+                "batch.transformer_m_pair_index must enumerate every ordered pair"
+            )
 
         use_2d, use_3d = self._channel_modes(pos is not None)
         node_values = x.new_zeros((node_count, self.hidden_dim))
@@ -274,9 +291,13 @@ class TransformerM(BaseMolecularModel):
                     node_count * node_count, dtype=x.dtype, device=x.device
                 )
                 path_counts.index_add_(
-                    0, path_ids, torch.ones(path_ids.shape[0], dtype=x.dtype, device=x.device)
+                    0,
+                    path_ids,
+                    torch.ones(path_ids.shape[0], dtype=x.dtype, device=x.device),
                 )
-                atom_bias = atom_bias + path_bias / path_counts.clamp_min(1).unsqueeze(-1)
+                atom_bias = atom_bias + path_bias / path_counts.clamp_min(1).unsqueeze(
+                    -1
+                )
 
         if use_3d:
             assert pos is not None
@@ -285,9 +306,10 @@ class TransformerM(BaseMolecularModel):
             )
             rbf = self._gaussian_features(distances)
             atom_types = categorical_x[:, 0]
-            pair_types = atom_types[local_pair[0]] * self.atom_type_vocab_size + atom_types[
-                local_pair[1]
-            ]
+            pair_types = (
+                atom_types[local_pair[0]] * self.atom_type_vocab_size
+                + atom_types[local_pair[1]]
+            )
             conditioned = rbf * self.atom_pair_embedding(pair_types)
             atom_bias = atom_bias + self.three_d_bias_projection(conditioned)
             node_rbf = torch.zeros(
@@ -296,7 +318,9 @@ class TransformerM(BaseMolecularModel):
             node_rbf.index_add_(0, local_pair[1], rbf)
             node_values = node_values + 0.01 * self.three_d_node_projection(node_rbf)
 
-        atom_bias = atom_bias.reshape(node_count, node_count, self.num_heads).permute(2, 0, 1)
+        atom_bias = atom_bias.reshape(node_count, node_count, self.num_heads).permute(
+            2, 0, 1
+        )
         attention_bias[:, 1:, 1:] = atom_bias
         attention_bias[:, 0, 1:] = self.virtual_token_bias
         attention_bias[:, 1:, 0] = self.virtual_token_bias
@@ -309,14 +333,18 @@ class TransformerM(BaseMolecularModel):
                 local_target = unreachable_ids % node_count
                 attention_bias[:, local_source + 1, local_target + 1] = -torch.inf
 
-        values = torch.cat((self.graph_token.to(dtype=x.dtype), node_values), dim=0).unsqueeze(0)
+        values = torch.cat(
+            (self.graph_token.to(dtype=x.dtype), node_values), dim=0
+        ).unsqueeze(0)
         for layer in self.layers:
             values = layer(values, attention_bias)
         return values[:, 0, :]
 
     def _gaussian_features(self, distances: Tensor) -> Tensor:
         widths = self.gaussian_widths.abs().clamp_min(1e-4)
-        return torch.exp(-0.5 * ((distances.unsqueeze(-1) - self.gaussian_centers) / widths) ** 2)
+        return torch.exp(
+            -0.5 * ((distances.unsqueeze(-1) - self.gaussian_centers) / widths) ** 2
+        )
 
     def _channel_modes(self, has_3d: bool) -> tuple[bool, bool]:
         if self.channel_policy == "2d":
@@ -335,7 +363,22 @@ class TransformerM(BaseMolecularModel):
 
     def _batch_tensors(
         self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor | None, int]:
+    ) -> tuple[
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor,
+        Tensor | None,
+        int,
+    ]:
         names = self.required_batch_fields
         values = tuple(getattr(batch, name, None) for name in names)
         if not all(isinstance(value, Tensor) for value in values):
@@ -380,14 +423,26 @@ class TransformerM(BaseMolecularModel):
             edge_field="edge_index",
             forbid_self_loops=True,
         )
-        if categorical_x.shape != (x.shape[0], ATOM_FEATURE_COUNT) or categorical_x.dtype != torch.long:
-            raise ValueError("batch.transformer_m_x must have shape [N, 8] and dtype torch.long")
+        if (
+            categorical_x.shape != (x.shape[0], ATOM_FEATURE_COUNT)
+            or categorical_x.dtype != torch.long
+        ):
+            raise ValueError(
+                "batch.transformer_m_x must have shape [N, 8] and dtype torch.long"
+            )
         for column, size in enumerate(ATOM_FEATURE_VOCAB_SIZES):
-            if categorical_x[:, column].min() < 0 or categorical_x[:, column].max() >= size:
-                raise ValueError("batch.transformer_m_x contains an invalid categorical id")
+            if (
+                categorical_x[:, column].min() < 0
+                or categorical_x[:, column].max() >= size
+            ):
+                raise ValueError(
+                    "batch.transformer_m_x contains an invalid categorical id"
+                )
         for degree, name in ((in_degree, "in_degree"), (out_degree, "out_degree")):
             if degree.shape != (x.shape[0],) or degree.dtype != torch.long:
-                raise ValueError(f"batch.transformer_m_{name} must have shape [N] and dtype torch.long")
+                raise ValueError(
+                    f"batch.transformer_m_{name} must have shape [N] and dtype torch.long"
+                )
             if degree.numel() and (degree.min() < 0 or degree.max() >= self.max_degree):
                 raise ValueError(f"batch.transformer_m_{name} exceeds max_degree")
         _validate_pairs(pair_index, spatial_pos, graph_batch, num_graphs, x.shape[0])
@@ -402,7 +457,9 @@ class TransformerM(BaseMolecularModel):
             or pos.device != x.device
             or not torch.isfinite(pos).all()
         ):
-            raise ValueError("batch.pos must have shape [N, 3] and finite float32 values")
+            raise ValueError(
+                "batch.pos must have shape [N, 3] and finite float32 values"
+            )
         return (
             x,
             edge_index,
@@ -428,20 +485,34 @@ def _validate_pairs(
     num_graphs: int,
     num_nodes: int,
 ) -> None:
-    if pair_index.ndim != 2 or pair_index.shape[0] != 2 or pair_index.dtype != torch.long:
-        raise ValueError("batch.transformer_m_pair_index must have shape [2, P] and dtype torch.long")
+    if (
+        pair_index.ndim != 2
+        or pair_index.shape[0] != 2
+        or pair_index.dtype != torch.long
+    ):
+        raise ValueError(
+            "batch.transformer_m_pair_index must have shape [2, P] and dtype torch.long"
+        )
     if spatial_pos.shape != (pair_index.shape[1],) or spatial_pos.dtype != torch.long:
         raise ValueError("batch.transformer_m_spatial_pos must align with pair_index")
     if pair_index.numel() == 0 or pair_index.min() < 0 or pair_index.max() >= num_nodes:
-        raise ValueError("batch.transformer_m_pair_index contains an invalid node index")
+        raise ValueError(
+            "batch.transformer_m_pair_index contains an invalid node index"
+        )
     if spatial_pos.min() < 1 or spatial_pos.max() > UNREACHABLE_SPD:
-        raise ValueError("batch.transformer_m_spatial_pos contains an invalid SPD value")
+        raise ValueError(
+            "batch.transformer_m_spatial_pos contains an invalid SPD value"
+        )
     source, target = pair_index
     if not torch.equal(graph_batch[source], graph_batch[target]):
-        raise ValueError("batch.transformer_m_pair_index must not connect different graphs")
+        raise ValueError(
+            "batch.transformer_m_pair_index must not connect different graphs"
+        )
     counts = torch.bincount(graph_batch, minlength=num_graphs)
     if pair_index.shape[1] != int(counts.square().sum().item()):
-        raise ValueError("batch.transformer_m_pair_index must enumerate every ordered pair")
+        raise ValueError(
+            "batch.transformer_m_pair_index must enumerate every ordered pair"
+        )
     starts = torch.cat((counts.new_zeros(1), counts.cumsum(0)))
     for graph_index, (start, stop) in enumerate(
         zip(starts[:-1].tolist(), starts[1:].tolist(), strict=True)
@@ -451,7 +522,11 @@ def _validate_pairs(
         local_target = target[graph_mask] - start
         pair_ids = local_source * (stop - start) + local_target
         if torch.unique(pair_ids).numel() != (stop - start) ** 2:
-            raise ValueError("batch.transformer_m_pair_index must not omit or duplicate pairs")
+            raise ValueError(
+                "batch.transformer_m_pair_index must not omit or duplicate pairs"
+            )
+
+
 def _validate_paths(
     path_index: Tensor,
     path_step: Tensor,
@@ -459,18 +534,32 @@ def _validate_paths(
     graph_batch: Tensor,
     num_nodes: int,
 ) -> None:
-    if path_index.ndim != 2 or path_index.shape[0] != 2 or path_index.dtype != torch.long:
-        raise ValueError("batch.transformer_m_path_index must have shape [2, K] and dtype torch.long")
+    if (
+        path_index.ndim != 2
+        or path_index.shape[0] != 2
+        or path_index.dtype != torch.long
+    ):
+        raise ValueError(
+            "batch.transformer_m_path_index must have shape [2, K] and dtype torch.long"
+        )
     if path_step.shape != (path_index.shape[1],) or path_step.dtype != torch.long:
         raise ValueError("batch.transformer_m_path_step must align with path_index")
     if path_type.shape != (path_index.shape[1],) or path_type.dtype != torch.long:
         raise ValueError("batch.transformer_m_path_type must align with path_index")
     if path_index.numel():
         if path_index.min() < 0 or path_index.max() >= num_nodes:
-            raise ValueError("batch.transformer_m_path_index contains an invalid node index")
+            raise ValueError(
+                "batch.transformer_m_path_index contains an invalid node index"
+            )
         if not torch.equal(graph_batch[path_index[0]], graph_batch[path_index[1]]):
-            raise ValueError("batch.transformer_m_path_index must not connect different graphs")
-        if path_step.min() < 0 or path_type.min() < 1 or path_type.max() > BOND_TYPE_COUNT:
+            raise ValueError(
+                "batch.transformer_m_path_index must not connect different graphs"
+            )
+        if (
+            path_step.min() < 0
+            or path_type.min() < 1
+            or path_type.max() > BOND_TYPE_COUNT
+        ):
             raise ValueError("Transformer-M path records contain invalid values")
 
 
@@ -489,7 +578,11 @@ def _positive_ints(value: Sequence[int], name: str) -> tuple[int, ...]:
 
 
 def _dropout(value: float) -> None:
-    if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value < 1:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (float, int))
+        or not 0 <= value < 1
+    ):
         raise ValueError("dropout must be in [0, 1)")
 
 

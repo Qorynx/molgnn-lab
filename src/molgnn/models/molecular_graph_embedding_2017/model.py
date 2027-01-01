@@ -28,6 +28,7 @@ class MolecularGraphEmbedding(BaseMolecularModel):
         num_targets: int = 1,
         input_atom_dim: int = 32,
         input_bond_dim: int = 8,
+        predictor_second_dim: int | None = None,
     ) -> None:
         super().__init__()
         for value, name in (
@@ -63,7 +64,13 @@ class MolecularGraphEmbedding(BaseMolecularModel):
             [nn.Linear(state_dim, fingerprint_dim) for state_dim in state_dims]
         )
         self.hidden = nn.Linear(fingerprint_dim, predictor_hidden_dim)
-        self.predictor = nn.Linear(predictor_hidden_dim, num_targets)
+        self.second_hidden = None
+        if predictor_second_dim is not None:
+            _positive_int(predictor_second_dim, "predictor_second_dim")
+            self.second_hidden = nn.Linear(predictor_hidden_dim, predictor_second_dim)
+        self.predictor = nn.Linear(
+            predictor_second_dim or predictor_hidden_dim, num_targets
+        )
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
@@ -74,6 +81,8 @@ class MolecularGraphEmbedding(BaseMolecularModel):
             assert isinstance(projection, nn.Linear)
             _reset_linear(projection)
         _reset_linear(self.hidden)
+        if self.second_hidden is not None:
+            _reset_linear(self.second_hidden)
         _reset_linear(self.predictor)
 
     def forward(self, batch: Batch) -> Tensor:
@@ -81,6 +90,8 @@ class MolecularGraphEmbedding(BaseMolecularModel):
 
         fingerprint = self.fingerprint(batch)
         hidden = torch.tanh(self.hidden(fingerprint))
+        if self.second_hidden is not None:
+            hidden = torch.tanh(self.second_hidden(hidden))
         hidden = F.dropout(hidden, p=self.dropout, training=self.training)
         return self.predictor(hidden)
 

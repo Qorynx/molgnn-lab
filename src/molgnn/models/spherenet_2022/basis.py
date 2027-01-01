@@ -70,8 +70,7 @@ class RadialBasis(nn.Module):
     def reset_parameters(self) -> None:
         with torch.no_grad():
             self.freq.copy_(
-                torch.arange(1, self.num_radial + 1, dtype=self.freq.dtype)
-                * math.pi
+                torch.arange(1, self.num_radial + 1, dtype=self.freq.dtype) * math.pi
             )
 
     def forward(self, distances: Tensor) -> Tensor:
@@ -133,8 +132,7 @@ class TorsionBasis(nn.Module):
     """``Psi(d, theta, phi)``: every real harmonic paired with same-degree Bessel.
 
     Column order is paper ``(l, m, n)``: for ``l = 0..L-1``, ``m = -l..+l``,
-    ``n = 0..N-1``.  The legacy DIG "flatten then ``view(L, L)``" layout is
-    deliberately not reproduced because it does not retain the degree pairing.
+    ``n = 0..N-1``. The DIG checkpoint layout is selected by supplying ``dig_angle``.
     """
 
     def __init__(
@@ -161,7 +159,12 @@ class TorsionBasis(nn.Module):
         return self.num_spherical * self.num_spherical * self.num_radial
 
     def forward(
-        self, distances: Tensor, cos_theta: Tensor, phi: Tensor
+        self,
+        distances: Tensor,
+        cos_theta: Tensor,
+        phi: Tensor,
+        *,
+        dig_angle: Tensor | None = None,
     ) -> Tensor:
         """Return ``[Q, L^2*N]`` with columns ordered ``(l, m, n)``."""
 
@@ -169,22 +172,29 @@ class TorsionBasis(nn.Module):
         _validate_vector(cos_theta, "cos_theta")
         _validate_vector(phi, "phi")
         if not (cos_theta.shape == phi.shape == distances.shape):
-            raise ValueError(
-                "distances, cos_theta and phi must share the [Q] shape"
-            )
+            raise ValueError("distances, cos_theta and phi must share the [Q] shape")
         if not (phi.device == distances.device == cos_theta.device):
             raise ValueError("distances, cos_theta and phi must share a device")
         scaled = distances.unsqueeze(-1) / self.cutoff
-        legendre = _associated_legendre_table(cos_theta, self.num_spherical - 1)
+        sine = None if dig_angle is None else dig_angle.sin()
+        legendre = _associated_legendre_table(cos_theta, self.num_spherical - 1, sine)
+        radial = [
+            self.normalizers[order]
+            * _spherical_bessel(order, scaled * self.roots[order])
+            for order in range(self.num_spherical)
+        ]
         blocks: list[Tensor] = []
         for order in range(self.num_spherical):
-            args = scaled * self.roots[order]
-            radial = self.normalizers[order] * _spherical_bessel(order, args)
-            for m in range(-order, order + 1):
-                angular = _harmonic_value(
-                    order, m, legendre, phi, self._normalizers
+            indices = range(-order, order + 1)
+            if dig_angle is not None:
+                # DIG indexes a Python list by signed m, then reshapes it into an L x L grid.
+                indices = (*range(order + 1), *range(-order, 0))
+            for m in indices:
+                angular = _harmonic_value(order, m, legendre, phi, self._normalizers)
+                degree = (
+                    order if dig_angle is None else len(blocks) % self.num_spherical
                 )
-                blocks.append(radial * angular.unsqueeze(-1))
+                blocks.append(radial[degree] * angular.unsqueeze(-1))
         return torch.cat(blocks, dim=-1)
 
 
@@ -222,7 +232,7 @@ def _harmonic_normalizers(
 
 
 def _associated_legendre_table(
-    cos_theta: Tensor, max_degree: int
+    cos_theta: Tensor, max_degree: int, sin_theta: Tensor | None = None
 ) -> list[list[Tensor]]:
     """Legendre/associated-Legendre values ``P_l^m(cos_theta)`` with phase.
 
@@ -230,7 +240,8 @@ def _associated_legendre_table(
     Condon-Shortley factor ``(-1)^m``.
     """
 
-    sin_theta = torch.sqrt(torch.clamp(1 - cos_theta.square(), min=0.0))
+    if sin_theta is None:
+        sin_theta = torch.sqrt(torch.clamp(1 - cos_theta.square(), min=0.0))
     table: list[list[Tensor]] = [[None] * (l + 1) for l in range(max_degree + 1)]
     table[0][0] = torch.ones_like(cos_theta)
     for m in range(1, max_degree + 1):
@@ -324,7 +335,9 @@ def _spherical_bessel(order: int, values: Tensor) -> Tensor:
     series = _spherical_bessel_series(order, values)
 
     calculation_dtype = (
-        torch.float64 if values.dtype in {torch.float16, torch.float32} else values.dtype
+        torch.float64
+        if values.dtype in {torch.float16, torch.float32}
+        else values.dtype
     )
     calculation_values = values.to(dtype=calculation_dtype)
     safe_values = torch.where(

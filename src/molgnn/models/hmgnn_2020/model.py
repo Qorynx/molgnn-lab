@@ -49,7 +49,10 @@ class OrderOutputHead(nn.Module):
         graph_index: Tensor,
         num_graphs: int,
     ) -> tuple[Tensor, Tensor]:
-        node_output = self.scale(type_index) * self.raw_output(states) + self.shift(type_index)
+        node_output = self.scale(type_index) * self.raw_output(states) + self.shift(
+            type_index
+        )
+        node_output = self.calibrate(node_output)
         graph_output = scatter(
             node_output, graph_index, dim=0, dim_size=num_graphs, reduce="sum"
         )
@@ -58,10 +61,16 @@ class OrderOutputHead(nn.Module):
         )
         return graph_output, graph_features
 
+    def calibrate(self, output: Tensor) -> Tensor:
+        return output
+
 
 class HMGNN(BaseMolecularModel):
     """HMGNN with atom and distance-defined two-body graph orders."""
 
+    output_layer = OrderOutputHead
+    fusion_slope = 0.01
+    elements: tuple[int, ...] = ()
     required_batch_fields = (
         "atomic_number",
         "pos",
@@ -104,9 +113,10 @@ class HMGNN(BaseMolecularModel):
         self.hidden_dim = hidden_dim
         self.max_atomic_number = max_atomic_number
         self.cutoff = float(cutoff)
-        self.num_pair_types = max_atomic_number * (max_atomic_number + 1) // 2
-
-        self.atom_embedding = nn.Embedding(max_atomic_number + 1, hidden_dim)
+        self.element_count = len(self.elements) or max_atomic_number
+        self.num_pair_types = self.element_count * (self.element_count + 1) // 2
+        atom_types = len(self.elements) or max_atomic_number + 1
+        self.atom_embedding = nn.Embedding(atom_types, hidden_dim)
         self.pair_embedding = nn.Embedding(self.num_pair_types, hidden_dim)
         limit = 3.0**0.5
         nn.init.uniform_(self.atom_embedding.weight, -limit, limit)
@@ -129,10 +139,8 @@ class HMGNN(BaseMolecularModel):
             HeterogeneousInteractionBlock(hidden_dim, num_residual)
             for _ in range(num_interactions)
         )
-        self.atom_output = OrderOutputHead(
-            hidden_dim, num_targets, max_atomic_number + 1
-        )
-        self.body_output = OrderOutputHead(
+        self.atom_output = self.output_layer(hidden_dim, num_targets, atom_types)
+        self.body_output = self.output_layer(
             hidden_dim, num_targets, self.num_pair_types
         )
         self.fusion_norm = SafeBatchNorm1d(2 * hidden_dim)
@@ -162,16 +170,20 @@ class HMGNN(BaseMolecularModel):
             graph_batch,
             num_graphs,
         ) = self._validate_batch(batch)
-        pair_type = self._pair_type(atomic_number[body_atom_index])
+        atom_type = self._atom_type(atomic_number)
+        pair_type = self._pair_type(atom_type[body_atom_index])
         body_batch = graph_batch[body_atom_index[0]]
 
-        atom_states = self.atom_input(self.atom_embedding(atomic_number))
+        atom_states = self.atom_input(self.atom_embedding(atom_type))
         body_distance = torch.linalg.vector_norm(
             pos[body_atom_index[0]] - pos[body_atom_index[1]], dim=-1
         )
         body_states = self.body_input(
             torch.cat(
-                (self.pair_embedding(pair_type), self.body_distance_basis(body_distance)),
+                (
+                    self.pair_embedding(pair_type),
+                    self.body_distance_basis(body_distance),
+                ),
                 dim=-1,
             )
         )
@@ -195,7 +207,7 @@ class HMGNN(BaseMolecularModel):
                 body_edge_features,
             )
         atom_prediction, atom_features = self.atom_output(
-            atom_states, atomic_number, graph_batch, num_graphs
+            atom_states, atom_type, graph_batch, num_graphs
         )
         body_prediction, body_features = self.body_output(
             body_states, pair_type, body_batch, num_graphs
@@ -204,24 +216,28 @@ class HMGNN(BaseMolecularModel):
             self.fusion_norm(torch.cat((atom_features, body_features), dim=-1))
         )
         attention = functional.softmax(
-            functional.leaky_relu(self.fusion_attention(fused_features)).view(
-                num_graphs, self.num_targets, 2
-            ),
+            functional.leaky_relu(
+                self.fusion_attention(fused_features), self.fusion_slope
+            ).view(num_graphs, self.num_targets, 2),
             dim=-1,
         )
         order_predictions = torch.stack((atom_prediction, body_prediction), dim=1)
         prediction = (attention * order_predictions.transpose(1, 2)).sum(dim=-1)
         return HMGNNComponents(prediction, order_predictions, attention)
 
+    def _atom_type(self, atomic_number: Tensor) -> Tensor:
+        if not self.elements:
+            return atomic_number
+        matches = atomic_number[:, None] == atomic_number.new_tensor(self.elements)
+        if not matches.any(1).all():
+            raise ValueError(f"HMGNN requires atomic numbers in {self.elements}")
+        return matches.long().argmax(1)
+
     def _pair_type(self, pair_atomic_numbers: Tensor) -> Tensor:
         low = pair_atomic_numbers.min(dim=0).values
         high = pair_atomic_numbers.max(dim=0).values
-        zero_based = low - 1
-        return (
-            zero_based * (2 * self.max_atomic_number + 1 - zero_based) // 2
-            + high
-            - low
-        )
+        zero_based = low if self.elements else low - 1
+        return zero_based * (2 * self.element_count + 1 - zero_based) // 2 + high - low
 
     def _validate_batch(
         self, batch: Batch
@@ -241,9 +257,13 @@ class HMGNN(BaseMolecularModel):
             or bool((atomic_number < 1).any())
             or bool((atomic_number > self.max_atomic_number).any())
         ):
-            raise ValueError("atomic_number must be positive long [N] within the configured vocabulary")
-        if pos.shape != (node_count, 3) or not torch.is_floating_point(pos) or not bool(
-            torch.isfinite(pos).all()
+            raise ValueError(
+                "atomic_number must be positive long [N] within the configured vocabulary"
+            )
+        if (
+            pos.shape != (node_count, 3)
+            or not torch.is_floating_point(pos)
+            or not bool(torch.isfinite(pos).all())
         ):
             raise ValueError("pos must be finite floating point [N, 3]")
         if graph_batch.shape != (node_count,) or graph_batch.dtype != torch.long:
@@ -260,9 +280,13 @@ class HMGNN(BaseMolecularModel):
         _index_range(atom_edges, node_count, "hmgnn_atom_edge_index")
         _index_range(body_edges, body_count, "hmgnn_body_edge_index")
         if body_count and bool((body_atoms[0] >= body_atoms[1]).any()):
-            raise ValueError("hmgnn_body_atom_index must contain canonical unordered pairs i < j")
+            raise ValueError(
+                "hmgnn_body_atom_index must contain canonical unordered pairs i < j"
+            )
         if atom_edges.shape[1] != 2 * body_count:
-            raise ValueError("hmgnn_atom_edge_index must contain both directions of every body")
+            raise ValueError(
+                "hmgnn_atom_edge_index must contain both directions of every body"
+            )
         expected_atom_edges = torch.stack(
             (
                 torch.cat((body_atoms[0], body_atoms[1])),
@@ -272,7 +296,9 @@ class HMGNN(BaseMolecularModel):
         actual_keys = atom_edges[0] * node_count + atom_edges[1]
         expected_keys = expected_atom_edges[0] * node_count + expected_atom_edges[1]
         if not torch.equal(actual_keys.sort().values, expected_keys.sort().values):
-            raise ValueError("hmgnn_atom_edge_index does not match hmgnn_body_atom_index")
+            raise ValueError(
+                "hmgnn_atom_edge_index does not match hmgnn_body_atom_index"
+            )
         if body_count and not torch.equal(
             graph_batch[body_atoms[0]], graph_batch[body_atoms[1]]
         ):
@@ -282,15 +308,25 @@ class HMGNN(BaseMolecularModel):
                 raise ValueError("hmgnn_body_edge_index cannot contain self edges")
             source_pair = body_atoms[:, body_edges[0]].t()
             target_pair = body_atoms[:, body_edges[1]].t()
-            shared = (
-                source_pair[:, :, None] == target_pair[:, None, :]
-            ).sum(dim=(1, 2))
+            shared = (source_pair[:, :, None] == target_pair[:, None, :]).sum(
+                dim=(1, 2)
+            )
             if bool((shared != 1).any()):
-                raise ValueError("every HMGNN body edge must connect bodies sharing one atom")
+                raise ValueError(
+                    "every HMGNN body edge must connect bodies sharing one atom"
+                )
         num_graphs = int(getattr(batch, "num_graphs", 0))
         if num_graphs < 1:
             num_graphs = int(graph_batch.max().item()) + 1
-        return atomic_number, pos, atom_edges, body_atoms, body_edges, graph_batch, num_graphs
+        return (
+            atomic_number,
+            pos,
+            atom_edges,
+            body_atoms,
+            body_edges,
+            graph_batch,
+            num_graphs,
+        )
 
 
 def _body_angles(pos: Tensor, body_atoms: Tensor, body_edges: Tensor) -> Tensor:
@@ -312,7 +348,9 @@ def _body_angles(pos: Tensor, body_atoms: Tensor, body_edges: Tensor) -> Tensor:
 
 
 def _index_range(index: Tensor, upper: int, name: str) -> None:
-    if index.numel() and (upper < 1 or bool((index < 0).any()) or bool((index >= upper).any())):
+    if index.numel() and (
+        upper < 1 or bool((index < 0).any()) or bool((index >= upper).any())
+    ):
         raise ValueError(f"{name} contains an out-of-range index")
 
 

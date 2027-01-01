@@ -23,7 +23,9 @@ class DistanceRBF(nn.Module):
         self.register_buffer("beta", torch.tensor(width, dtype=torch.float32))
 
     def forward(self, distance: Tensor) -> Tensor:
-        return torch.exp(-self.beta * (torch.exp(-distance.unsqueeze(-1)) - self.centers) ** 2)
+        return torch.exp(
+            -self.beta * (torch.exp(-distance.unsqueeze(-1)) - self.centers) ** 2
+        )
 
 
 class ShrinkDistanceRBF(DistanceRBF):

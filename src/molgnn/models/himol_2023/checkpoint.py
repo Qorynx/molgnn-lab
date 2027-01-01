@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -24,7 +25,12 @@ def bundled_checkpoint_path(variant: str) -> Path:
     )
 
 
-def load_himol_encoder(encoder: nn.Module, path: str | Path) -> dict[str, object]:
+def load_himol_encoder(
+    encoder: nn.Module,
+    path: str | Path,
+    *,
+    hierarchy_profile: str = "paper_bidirectional",
+) -> dict[str, object]:
     checkpoint_path = Path(path).expanduser().resolve()
     if not checkpoint_path.is_file():
         raise HiMolCheckpointError(f"checkpoint does not exist: {checkpoint_path}")
@@ -43,16 +49,18 @@ def load_himol_encoder(encoder: nn.Module, path: str | Path) -> dict[str, object
         raise HiMolCheckpointError(
             f"checkpoint tensor shapes are incompatible: {shape_errors}"
         )
-    missing, unexpected = encoder.load_state_dict(state, strict=False)
+    missing = expected.keys() - state.keys()
+    unexpected = state.keys() - expected.keys()
     if missing or unexpected:
         raise HiMolCheckpointError(
             f"incompatible encoder checkpoint; missing={tuple(missing)}, "
             f"unexpected={tuple(unexpected)}"
         )
+    encoder.load_state_dict(state, strict=True)
     return {
         "path": str(checkpoint_path),
         "tensor_count": len(state),
-        "hierarchy_profile": "paper_bidirectional",
+        "hierarchy_profile": hierarchy_profile,
     }
 
 
@@ -64,8 +72,10 @@ def _extract_state(payload: object) -> dict[str, Tensor]:
         if isinstance(nested, Mapping):
             try:
                 return _extract_state(nested)
-            except HiMolCheckpointError:
-                pass
+            except HiMolCheckpointError as exc:
+                logging.getLogger(__name__).warning(
+                    "Skipping invalid checkpoint wrapper %s: %s", nested_key, exc
+                )
     state: dict[str, Tensor] = {}
     for key, value in payload.items():
         if not isinstance(key, str) or not isinstance(value, Tensor):
@@ -73,6 +83,8 @@ def _extract_state(payload: object) -> dict[str, Tensor]:
         clean = key
         for prefix in ("module.", "model.", "encoder.", "gnn."):
             clean = clean.removeprefix(prefix)
+        if clean in state:
+            raise HiMolCheckpointError(f"duplicate encoder key {clean}")
         state[clean] = value
     if not state:
         raise HiMolCheckpointError("checkpoint state dictionary is empty")

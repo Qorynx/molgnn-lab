@@ -10,7 +10,9 @@ from ..models.dimenet_2020.constants import DIMENET_CUTOFF
 from .base import TransformError, with_shared_geometry
 
 
-def add_dimenet_inputs(data: MolecularData) -> MolecularData:
+def add_dimenet_inputs(
+    data: MolecularData, *, source_order: bool = False
+) -> MolecularData:
     """Attach DimeNet's directed radius graph and edge-indexed triplets.
 
     The input is one *unbatched* coordinate-backed molecular sample.  The
@@ -45,10 +47,16 @@ def add_dimenet_inputs(data: MolecularData) -> MolecularData:
     assert isinstance(pos, Tensor)
 
     dimenet_edge_index = _radius_edge_index(pos, sample=sample)
+    if source_order:
+        dimenet_edge_index = dimenet_edge_index.flip(0)
     dimenet_triplet_edge_index = _triplet_edge_index(
         dimenet_edge_index, num_nodes=atomic_number.shape[0]
     )
 
+    if source_order:
+        # CSR rows are edge targets. Triplets follow each j->i and then each k->j.
+        order = torch.argsort(dimenet_triplet_edge_index[1], stable=True)
+        dimenet_triplet_edge_index = dimenet_triplet_edge_index[:, order]
     transformed = data.clone()
     transformed.dimenet_edge_index = dimenet_edge_index
     transformed.dimenet_triplet_edge_index = dimenet_triplet_edge_index

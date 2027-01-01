@@ -9,6 +9,12 @@ from torch_geometric.utils import scatter
 from .constants import RBF_GAMMA
 
 
+def paddle_linear_init(module: nn.Module) -> None:
+    if isinstance(module, nn.Linear):
+        nn.init.xavier_uniform_(module.weight)
+        nn.init.zeros_(module.bias)
+
+
 class RBF(nn.Module):
     """Fixed Gaussian RBF without persistent buffers for checkpoint parity."""
 
@@ -29,13 +35,17 @@ class AtomEmbedding(nn.Module):
 
     def __init__(self, sizes: tuple[int, ...], embed_dim: int) -> None:
         super().__init__()
-        self.embed_list = nn.ModuleList([nn.Embedding(size, embed_dim) for size in sizes])
+        self.embed_list = nn.ModuleList(
+            [nn.Embedding(size, embed_dim) for size in sizes]
+        )
         for embedding in self.embed_list:
             nn.init.xavier_uniform_(embedding.weight)
 
     def forward(self, values: Tensor) -> Tensor:
         if values.ndim != 2 or values.shape[1] != len(self.embed_list):
-            raise ValueError(f"categorical features must have shape [N, {len(self.embed_list)}]")
+            raise ValueError(
+                f"categorical features must have shape [N, {len(self.embed_list)}]"
+            )
         result = self.embed_list[0](values[:, 0])
         for column, embedding in enumerate(self.embed_list[1:], start=1):
             result = result + embedding(values[:, column])
@@ -73,7 +83,9 @@ class GIN(nn.Module):
             nn.Linear(hidden_size * 2, hidden_size),
         )
 
-    def forward(self, edge_index: Tensor, node_feat: Tensor, edge_feat: Tensor) -> Tensor:
+    def forward(
+        self, edge_index: Tensor, node_feat: Tensor, edge_feat: Tensor
+    ) -> Tensor:
         if edge_index.ndim != 2 or edge_index.shape[0] != 2:
             raise ValueError("edge_index must have shape [2, E]")
         if edge_feat.shape != (edge_index.shape[1], node_feat.shape[1]):
@@ -97,7 +109,9 @@ class GraphNorm(nn.Module):
 
     def forward(self, features: Tensor, graph_batch: Tensor) -> Tensor:
         counts = scatter(
-            torch.ones((features.shape[0], 1), dtype=features.dtype, device=features.device),
+            torch.ones(
+                (features.shape[0], 1), dtype=features.dtype, device=features.device
+            ),
             graph_batch,
             dim=0,
             reduce="sum",
@@ -136,7 +150,9 @@ class GeoGNNBlock(nn.Module):
 class PredictionMLP(nn.Module):
     """Two-layer source MLP used by geometry pretraining heads."""
 
-    def __init__(self, input_dim: int, hidden_dim: int, output_dim: int, dropout: float) -> None:
+    def __init__(
+        self, input_dim: int, hidden_dim: int, output_dim: int, dropout: float
+    ) -> None:
         super().__init__()
         self.mlp = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),
@@ -181,14 +197,14 @@ class DownstreamMLP(nn.Module):
 
 
 __all__ = [
+    "GIN",
+    "RBF",
     "AtomEmbedding",
     "BondAngleFloatRBF",
     "BondEmbedding",
     "BondFloatRBF",
     "DownstreamMLP",
-    "GIN",
     "GeoGNNBlock",
     "GraphNorm",
     "PredictionMLP",
-    "RBF",
 ]

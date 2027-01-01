@@ -7,6 +7,25 @@ trains the selected models, saves checkpoints, and reports test results.
 There are 49 built-in models. You can choose a model by name or choose a group,
 such as `transformer`, `mpnn`, or `hierarchical`.
 
+All 48 default benchmark models expose named [method profiles](docs/user-guide/configuration.md#source-presets).
+Choose a profile to use its input representation, network and training recipe.
+Omitting the profile selects the compatibility implementation `legacy_canonical_v1`.
+The lab's GCN baseline has only this compatibility profile.
+
+For a comparison with validation-only model selection, start with the
+[ESOL example](configs/esol_source_profiles.yaml). Set the path to a CSV with
+`smiles` and `measured` columns. Inspect each effective recipe before training.
+
+```bash
+molgnn tune --config configs/esol_source_profiles.yaml --dry-run
+molgnn tune --config configs/esol_source_profiles.yaml
+molgnn lock-selection --run-root runs/esol_source_profiles
+molgnn evaluate-locked --selection runs/esol_source_profiles/selection.lock.json
+```
+
+The [results guide](docs/user-guide/results.md#development-and-locked-evaluation)
+explains how to resume an interrupted campaign and interpret paired comparisons.
+
 ## Contents
 
 - [Install the project](#1-install-the-project)
@@ -306,7 +325,8 @@ These checks do different jobs:
 | Check | What it checks |
 | --- | --- |
 | `validate-config` | YAML structure and allowed config values |
-| `benchmark --dry-run` | Which models the config selects |
+| `benchmark --dry-run` | Selected methods, effective recipes and source deviations |
+| `tune --dry-run` | The same preview plus checks on split, monitor and runtime policy |
 | `moleculenet-smoke` | Small training/evaluation runs on 12 task layouts |
 | Short run on your data | Whether your real data and settings work |
 
@@ -373,7 +393,7 @@ See [results and checkpoints](docs/user-guide/results.md) for more detail.
 ## 8. Important limits
 
 - `train` is for one model. Use `benchmark` for several models or families.
-- There is no shared CLI command for `predict`, `evaluate`, `resume`, or `pretrain`.
+- `tune --resume` and `evaluate-locked --resume` continue interrupted campaigns at model/seed boundaries.
 - A valid config or a successful dry-run does not prove the dataset can be loaded.
 - A family selector does not make large default models smaller.
 - Generated 3D coordinates are not always the same coordinates used in a paper.

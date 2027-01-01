@@ -13,7 +13,9 @@ from .constants import PAINN_CUTOFF, PAINN_NUM_RBF
 class BesselRBF(nn.Module):
     """The 20-term sine/Bessel basis used in the PaiNN paper."""
 
-    def __init__(self, cutoff: float = PAINN_CUTOFF, num_rbf: int = PAINN_NUM_RBF) -> None:
+    def __init__(
+        self, cutoff: float = PAINN_CUTOFF, num_rbf: int = PAINN_NUM_RBF
+    ) -> None:
         super().__init__()
         _positive_int(num_rbf, "num_rbf")
         if not isinstance(cutoff, (float, int)) or cutoff <= 0:
@@ -33,7 +35,9 @@ class BesselRBF(nn.Module):
         scaled = distances.unsqueeze(-1) * self.frequencies
         # sin(a*d)/d = a*sinc(a*d/pi), with the analytic d=0 limit.
         denominator = distances.unsqueeze(-1)
-        values = torch.sin(scaled) / denominator.clamp_min(torch.finfo(distances.dtype).eps)
+        values = torch.sin(scaled) / denominator.clamp_min(
+            torch.finfo(distances.dtype).eps
+        )
         zero = distances == 0
         if bool(zero.any()):
             values = torch.where(
@@ -47,7 +51,9 @@ class BesselRBF(nn.Module):
 class GaussianRBF(nn.Module):
     """SchNetPack-compatible fixed Gaussian radial basis."""
 
-    def __init__(self, cutoff: float = PAINN_CUTOFF, num_rbf: int = PAINN_NUM_RBF) -> None:
+    def __init__(
+        self, cutoff: float = PAINN_CUTOFF, num_rbf: int = PAINN_NUM_RBF
+    ) -> None:
         super().__init__()
         _positive_int(num_rbf, "num_rbf")
         if not isinstance(cutoff, (float, int)) or cutoff <= 0:

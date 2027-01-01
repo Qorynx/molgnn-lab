@@ -21,6 +21,18 @@ class MetricError(ValueError):
     """Raised when metric inputs violate the task tensor contract."""
 
 
+METRIC_DEFINITIONS = {
+    "average_precision": "sklearn.average_precision_score; macro over targets with both classes",
+    "prc_auc": "legacy alias of average_precision; NOT trapezoidal PR area",
+    "roc_auc": "sklearn.roc_auc_score; macro over targets with both classes",
+    "rmse": "sqrt(mean squared error), per target then macro; original target units",
+    "mae": "mean absolute error, per target then macro; original target units",
+    "r2": "sklearn.r2_score; targets with at least two labels",
+    "accuracy": "mean correctness at probability >= 0.5, per target then macro",
+    "balanced_accuracy": "macro class recall; single-class targets use accuracy",
+}
+
+
 def regression_metrics(
     predictions: Tensor,
     targets: Tensor,
@@ -35,8 +47,16 @@ def regression_metrics(
 
     for target_index, name in enumerate(names):
         observed = valid_mask[:, target_index]
-        y_true = targets[:, target_index][observed].detach().cpu().numpy().astype(np.float64)
-        y_pred = predictions[:, target_index][observed].detach().cpu().numpy().astype(np.float64)
+        y_true = (
+            targets[:, target_index][observed].detach().cpu().numpy().astype(np.float64)
+        )
+        y_pred = (
+            predictions[:, target_index][observed]
+            .detach()
+            .cpu()
+            .numpy()
+            .astype(np.float64)
+        )
         if y_true.size == 0:
             task_values = {metric: math.nan for metric in values}
         else:
@@ -74,14 +94,22 @@ def binary_classification_metrics(
     result: dict[str, float] = {}
     probabilities = torch.sigmoid(logits)
     observed_labels = targets[valid_mask]
-    if observed_labels.numel() and not torch.all((observed_labels == 0) | (observed_labels == 1)):
+    if observed_labels.numel() and not torch.all(
+        (observed_labels == 0) | (observed_labels == 1)
+    ):
         raise MetricError("binary classification targets must be finite 0/1 values")
 
     for target_index, name in enumerate(names):
         observed = valid_mask[:, target_index]
-        y_true = targets[:, target_index][observed].detach().cpu().numpy().astype(np.int64)
+        y_true = (
+            targets[:, target_index][observed].detach().cpu().numpy().astype(np.int64)
+        )
         y_probability = (
-            probabilities[:, target_index][observed].detach().cpu().numpy().astype(np.float64)
+            probabilities[:, target_index][observed]
+            .detach()
+            .cpu()
+            .numpy()
+            .astype(np.float64)
         )
         if y_true.size == 0:
             task_values = {metric: math.nan for metric in metric_names}
@@ -109,10 +137,15 @@ def binary_classification_metrics(
 
     for metric, task_values in values.items():
         result[metric] = _nanmean(task_values)
+    for key, value in tuple(result.items()):
+        if key == "prc_auc" or key.startswith("prc_auc/"):
+            result[key.replace("prc_auc", "average_precision", 1)] = value
     return result
 
 
-def _validate_inputs(predictions: Tensor, targets: Tensor, mask: Tensor | None) -> Tensor:
+def _validate_inputs(
+    predictions: Tensor, targets: Tensor, mask: Tensor | None
+) -> Tensor:
     if not isinstance(predictions, Tensor) or not isinstance(targets, Tensor):
         raise MetricError("predictions and targets must be torch.Tensor values")
     if predictions.shape != targets.shape or predictions.ndim != 2:
@@ -128,13 +161,16 @@ def _validate_inputs(predictions: Tensor, targets: Tensor, mask: Tensor | None) 
     observed_targets = targets[valid_mask]
     observed_predictions = predictions[valid_mask]
     if observed_targets.numel() and (
-        not torch.isfinite(observed_targets).all() or not torch.isfinite(observed_predictions).all()
+        not torch.isfinite(observed_targets).all()
+        or not torch.isfinite(observed_predictions).all()
     ):
         raise MetricError("observed predictions and targets must be finite")
     return valid_mask
 
 
-def _target_names(num_targets: int, target_names: Sequence[str] | None) -> tuple[str, ...]:
+def _target_names(
+    num_targets: int, target_names: Sequence[str] | None
+) -> tuple[str, ...]:
     if target_names is None:
         return tuple(f"task_{index}" for index in range(num_targets))
     if isinstance(target_names, (str, bytes)) or len(target_names) != num_targets:

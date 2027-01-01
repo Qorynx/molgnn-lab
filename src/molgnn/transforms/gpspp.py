@@ -76,7 +76,9 @@ def _validate_canonical_graph(
         or edge_index.shape[0] != 2
         or edge_index.dtype != torch.long
     ):
-        raise TransformError(f"sample {sample} edge_index must have dtype long and shape [2, E]")
+        raise TransformError(
+            f"sample {sample} edge_index must have dtype long and shape [2, E]"
+        )
     if edge_index.device != x.device:
         raise TransformError(f"sample {sample} edge_index must share the x device")
 
@@ -131,7 +133,9 @@ def _validate_canonical_graph(
 
 def _source_major_pair_index(num_nodes: int, *, device: torch.device) -> Tensor:
     nodes = torch.arange(num_nodes, dtype=torch.long, device=device)
-    return torch.stack((nodes.repeat_interleave(num_nodes), nodes.repeat(num_nodes))).contiguous()
+    return torch.stack(
+        (nodes.repeat_interleave(num_nodes), nodes.repeat(num_nodes))
+    ).contiguous()
 
 
 def _all_pairs_shortest_paths(edge_index: Tensor, *, num_nodes: int) -> Tensor:

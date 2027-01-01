@@ -24,7 +24,11 @@ def _graph_segment_statistics(
     squared = node_features.new_zeros((num_graphs, node_features.shape[1]))
     total.index_add_(0, batch, node_features)
     squared.index_add_(0, batch, node_features.square())
-    counts = torch.bincount(batch, minlength=num_graphs).unsqueeze(-1).to(node_features.dtype)
+    counts = (
+        torch.bincount(batch, minlength=num_graphs)
+        .unsqueeze(-1)
+        .to(node_features.dtype)
+    )
     minimum = node_features.new_full((num_graphs, node_features.shape[1]), float("inf"))
     minimum.scatter_reduce_(
         0,
@@ -33,7 +37,9 @@ def _graph_segment_statistics(
         reduce="amin",
         include_self=True,
     )
-    maximum = node_features.new_full((num_graphs, node_features.shape[1]), float("-inf"))
+    maximum = node_features.new_full(
+        (num_graphs, node_features.shape[1]), float("-inf")
+    )
     maximum.scatter_reduce_(
         0,
         batch.unsqueeze(-1).expand_as(node_features),
@@ -47,7 +53,10 @@ def _graph_segment_statistics(
         "max": maximum,
         "sum": total,
         "std": torch.sqrt(
-            torch.relu(squared / counts.clamp_min(1.0) - (total / counts.clamp_min(1.0)).square())
+            torch.relu(
+                squared / counts.clamp_min(1.0)
+                - (total / counts.clamp_min(1.0)).square()
+            )
             + 1e-5
         ),
     }
@@ -69,7 +78,9 @@ class PNAGraphReadout(nn.Module):
     ) -> None:
         super().__init__()
         self.aggregators = list(aggregators)
-        effective_hidden = hidden_dim if readout_hidden_dim is None else readout_hidden_dim
+        effective_hidden = (
+            hidden_dim if readout_hidden_dim is None else readout_hidden_dim
+        )
         self.output = MLP(
             in_dim=hidden_dim * len(self.aggregators),
             hidden_size=effective_hidden,
@@ -80,7 +91,9 @@ class PNAGraphReadout(nn.Module):
         )
 
     def forward(self, node_features: Tensor, batch: Tensor) -> Tensor:
-        statistics = _graph_segment_statistics(node_features, batch, int(batch.max().item()) + 1)
+        statistics = _graph_segment_statistics(
+            node_features, batch, int(batch.max().item()) + 1
+        )
         readout = torch.cat([statistics[name] for name in self.aggregators], dim=-1)
         return self.output(readout)
 
@@ -128,7 +141,9 @@ class ThreeDInfomax(BaseMolecularModel):
     ) -> None:
         super().__init__()
         if hidden_dim < 1 or propagation_depth < 1 or num_targets < 1:
-            raise ValueError("hidden_dim, propagation_depth and num_targets must be >= 1")
+            raise ValueError(
+                "hidden_dim, propagation_depth and num_targets must be >= 1"
+            )
         unknown_aggregators = set(aggregators) - {"mean", "max", "min", "std"}
         if unknown_aggregators:
             raise ValueError(f"unsupported aggregators: {sorted(unknown_aggregators)}")
@@ -170,7 +185,9 @@ class ThreeDInfomax(BaseMolecularModel):
 
             load_pretrained_encoder(self, pretrained_checkpoint)
 
-    def encode_nodes(self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor) -> Tensor:
+    def encode_nodes(
+        self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor
+    ) -> Tensor:
         return self.node_gnn(atom_attr, edge_index, bond_attr)
 
     def forward(self, batch: Batch) -> Tensor:

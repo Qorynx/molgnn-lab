@@ -29,6 +29,8 @@ from .layers import DenseMLP, GlobalMessagePassing, LocalMessagePassing
 class MXMNet2020(BaseMolecularModel):
     """Invariant molecular mechanics-driven multiplex graph network."""
 
+    elements: tuple[int, ...] | None = None
+    release_graph = False
     required_batch_fields = (
         "atomic_number",
         "pos",
@@ -74,7 +76,13 @@ class MXMNet2020(BaseMolecularModel):
         self.local_cutoff = MXMNET_LOCAL_CUTOFF
         self.global_cutoff = MXMNET_GLOBAL_CUTOFF
 
-        self.atom_embedding = nn.Embedding(max_atomic_number + 1, hidden_dim)
+        vocabulary_size = max_atomic_number + 1
+        if self.elements is not None:
+            vocabulary_size = len(self.elements)
+            mapping = torch.full((max_atomic_number + 1,), -1, dtype=torch.long)
+            mapping[list(self.elements)] = torch.arange(vocabulary_size)
+            self.register_buffer("atom_categories", mapping, persistent=False)
+        self.atom_embedding = nn.Embedding(vocabulary_size, hidden_dim)
         self.local_radial_basis = MXMNetRadialBasis(
             num_radial, self.local_cutoff, envelope_exponent
         )
@@ -164,7 +172,14 @@ class MXMNet2020(BaseMolecularModel):
             )
         )
 
-        atom = self.atom_embedding(atomic_number)
+        categories = (
+            atomic_number
+            if self.elements is None
+            else self.atom_categories[atomic_number]
+        )
+        if (categories < 0).any():
+            raise ValueError("MXMNet QM9 supports only H, C, N, O and F")
+        atom = self.atom_embedding(categories)
         atom_outputs = atom.new_zeros((atom.shape[0], self.num_targets))
         for global_layer, local_layer in zip(
             self.global_layers, self.local_layers, strict=True
@@ -255,7 +270,14 @@ class MXMNet2020(BaseMolecularModel):
         if global_graphs != num_graphs:
             raise ValueError("MXMNet local/global graph counts do not match")
         self._validate_reciprocal_edges(local_edge_index, node_count, "local")
-        self._validate_reciprocal_edges(global_edge_index, node_count, "global")
+        if self.release_graph:
+            neighbors = torch.bincount(global_edge_index[1], minlength=node_count)
+            if (neighbors > 499).any():
+                raise ValueError(
+                    "MXMNet radius graph exceeds 500 neighbors including self"
+                )
+        else:
+            self._validate_reciprocal_edges(global_edge_index, node_count, "global")
         self._validate_two_hop(local_edge_index, two_hop_edge_index)
         self._validate_one_hop(local_edge_index, one_hop_edge_index)
         return (
@@ -294,16 +316,21 @@ class MXMNet2020(BaseMolecularModel):
         if bool((source[incoming] == target[base]).any()):
             raise ValueError("MXMNet two-hop table must exclude immediate reversal")
 
-    @staticmethod
-    def _validate_one_hop(edge_index: Tensor, pair_index: Tensor) -> None:
+    def _validate_one_hop(self, edge_index: Tensor, pair_index: Tensor) -> None:
         _validate_edge_pair_table(pair_index, edge_index.shape[1], "one-hop")
+        if self.release_graph:
+            degree = torch.bincount(edge_index[1])
+            if pair_index.shape[1] != int(degree.square().sum()):
+                raise ValueError(
+                    "MXMNet source one-hop table must include every sibling and base edge"
+                )
         if pair_index.numel() == 0:
             return
         sibling, base = pair_index
         source, target = edge_index
         if not torch.equal(target[sibling], target[base]):
             raise ValueError("MXMNet one-hop edges must share their target atom")
-        if bool((source[sibling] == source[base]).any()):
+        if not self.release_graph and bool((source[sibling] == source[base]).any()):
             raise ValueError("MXMNet one-hop table must exclude immediate reversal")
 
     def _validate_distances(

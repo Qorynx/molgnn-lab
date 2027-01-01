@@ -15,7 +15,7 @@ from ..models.visnet_2023.constants import (
 from .base import TransformError, geometry_is_proxy, with_shared_geometry
 
 
-def add_visnet_inputs(data: MolecularData) -> MolecularData:
+def add_visnet_inputs(data: MolecularData, *, qm9: bool = False) -> MolecularData:
     """Attach ViSNet's capped, self-looped spatial graph to one sample.
 
     Shared 3-D coordinates are preserved and only ViSNet's capped spatial
@@ -40,7 +40,22 @@ def add_visnet_inputs(data: MolecularData) -> MolecularData:
     transformed = data.clone()
     transformed.atomic_number = atomic_number
     transformed.pos = pos
-    transformed.visnet_edge_index = _radius_edge_index(pos)
+    if qm9:
+        if not torch.isin(
+            atomic_number, atomic_number.new_tensor([1, 6, 7, 8, 9])
+        ).all():
+            raise TransformError(f"sample {sample} ViSNet QM9 requires H, C, N, O or F")
+        inside = (
+            torch.cdist(pos, pos, compute_mode="donot_use_mm_for_euclid_dist")
+            < VISNET_CUTOFF
+        )
+        if torch.any(inside.sum(1) > VISNET_MAX_NEIGHBORS):
+            raise TransformError(
+                f"sample {sample} exceeds 32 ViSNet neighbors including self"
+            )
+        transformed.visnet_edge_index = inside.nonzero().T.flip(0).contiguous()
+    else:
+        transformed.visnet_edge_index = _radius_edge_index(pos)
     transformed.visnet_geometry_is_proxy = torch.tensor(
         [geometry_is_proxy(data)], dtype=torch.bool, device=pos.device
     )

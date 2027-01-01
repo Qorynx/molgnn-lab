@@ -29,7 +29,9 @@ def train_tokenizer_epoch(
     for batch in batches:
         batch = batch.to(device)
         optimizer.zero_grad(set_to_none=True)
-        loss = tokenizer_reconstruction_loss(tokenizer(batch), batch)
+        loss = tokenizer_reconstruction_loss(
+            tokenizer(batch), batch, mode=tokenizer.reconstruction_mode
+        )
         if not torch.isfinite(loss):
             raise RuntimeError("Mole-BERT tokenizer produced a non-finite loss")
         loss.backward()
@@ -49,6 +51,8 @@ def save_tokenizer(tokenizer: MoleBERTTokenizer, path: str | Path) -> None:
     torch.save(
         {
             "state_dict": tokenizer.state_dict(),
+            "profile": tokenizer.profile,
+            "stage": "tokenizer",
             "num_layers": tokenizer.encoder.num_layers,
             "hidden_dim": tokenizer.encoder.hidden_dim,
             "num_tokens": tokenizer.quantizer.num_tokens,

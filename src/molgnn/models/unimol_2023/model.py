@@ -1,37 +1,7 @@
-"""Uni-Mol (Zhou et al., ICLR 2023) supervised fine-tuning model.
+"""Canonical small Uni-Mol adaptation with a continuous atom projection.
 
-3-D Transformer with additive pair bias from Gaussian RBF distances
-(paper Eq. 1-2): a pre-LN encoder whose self-attention logits are biased by
-``q_ij``, a per-head projection of Gaussian RBF kernels over pairwise
-3-D distances.  A ``[CLS]`` atom (prepended by ``add_unimol_inputs``) is
-read out at index 0 and fed to a dropout + Linear head producing raw logits.
-
-Documented deviations from the original Uni-Mol (see the package-level
-docstring in ``unimol_2023/__init__.py`` for the full list):
-
-- **Pretraining is not ported.**  ``MaskLMHead``, ``DistanceHead``, and
-  the SE(3)-equivariant coordinate head that train on 209 M PubChem 3-D
-  conformers are intentionally absent.  What ships here is a
-  randomly-initialised dense Transformer with pair bias — by far the
-  largest deviation from the paper.
-- **Atom-type vocabulary is collapsed.**  The upstream 30-entry atom
-  embedding and 900-entry (30×30) pair-type embedding are replaced by
-  a continuous ``nn.Linear(153, embed_dim)`` and a single-edge-type
-  Gaussian.  See :class:`GaussianLayer` for the consequence.
-- **The backbone consumes only ``x``, ``pos``, and ``batch``** — a
-  dense Transformer that never reads ``edge_index`` / ``edge_attr``
-  (those fields are still required so PyG batching works).
-- **Head output convention** differs: ``bce_with_logits`` on
-  ``[N, num_targets]`` (lab) vs. cross-entropy on ``[N, 2]`` with a
-  tanh-pooler (upstream).  Same semantics, different loss contract.
-
-.. warning::
-
-   BACE / BBBP-class downstream numbers are a lower bound on Uni-Mol's
-   true capability because we synthesise 3-D conformers via RDKit's
-   ETKDG + MMFF, whereas the paper trained on pre-computed PubChem 3-D
-   conformers.  Numerical verification against the paper's equations
-   is the right correctness check.
+This model reads the leading synthetic atom, uses one Gaussian pair type
+and returns one linear output per target. See native.py for the v0.1 encoder.
 """
 
 from __future__ import annotations
@@ -103,7 +73,11 @@ class UniMol(BaseMolecularModel):
             (activation_dropout, "activation_dropout"),
             (pooler_dropout, "pooler_dropout"),
         ):
-            if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value < 1:
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (float, int))
+                or not 0 <= value < 1
+            ):
                 raise ValueError(f"{name} must be in [0, 1)")
         _positive_int(max_seq_len, "max_seq_len")
 
@@ -169,7 +143,7 @@ class UniMol(BaseMolecularModel):
     def forward(self, batch: Batch) -> Tensor:
         """Return raw regression values or binary classification logits."""
 
-        x, edge_index, edge_attr, graph_batch, pos, num_graphs = self._validate_batch(
+        x, _edge_index, _edge_attr, graph_batch, pos, num_graphs = self._validate_batch(
             batch
         )
 
@@ -228,13 +202,9 @@ class UniMol(BaseMolecularModel):
                 "batch.edge_index must have shape [2, E] and dtype torch.long"
             )
         if edge_attr.shape != (edge_index.shape[1], self.bond_dim):
-            raise ValueError(
-                f"batch.edge_attr must have shape [E, {self.bond_dim}]"
-            )
+            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
         if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError(
-                "batch.edge_attr must contain finite torch.float32 values"
-            )
+            raise ValueError("batch.edge_attr must contain finite torch.float32 values")
         if edge_index.shape[1] and (
             edge_index.min().item() < 0 or edge_index.max().item() >= x.shape[0]
         ):
@@ -247,9 +217,7 @@ class UniMol(BaseMolecularModel):
         if pos.shape[1] != 3:
             raise ValueError("batch.pos must be a 3-D coordinate tensor")
         if pos.dtype != torch.float32 or not torch.isfinite(pos).all():
-            raise ValueError(
-                "batch.pos must contain finite torch.float32 coordinates"
-            )
+            raise ValueError("batch.pos must contain finite torch.float32 coordinates")
         if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
             raise ValueError("batch.batch must have shape [N] and dtype torch.long")
         if any(

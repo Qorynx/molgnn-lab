@@ -27,6 +27,8 @@ class HimNet(BaseMolecularModel):
     ``himnet_inputs`` transform rather than this forward path.
     """
 
+    directed_class = HierarchicalDirectedEncoder
+    forbid_self_loops = True
     required_batch_fields = (
         "himnet_x",
         "himnet_edge_index",
@@ -83,7 +85,7 @@ class HimNet(BaseMolecularModel):
         self.similarity_threshold = float(similarity_threshold)
         self.num_targets = num_targets
 
-        self.directed_encoder = HierarchicalDirectedEncoder(
+        self.directed_encoder = self.directed_class(
             atom_dim,
             bond_dim,
             hidden_dim,
@@ -108,15 +110,18 @@ class HimNet(BaseMolecularModel):
             num_heads=fusion_heads,
             dropout=dropout,
         )
-        self.predictor = nn.Sequential(
+        self.predictor = self._predictor(hidden_dim, dropout, num_targets)
+
+    @staticmethod
+    def _predictor(hidden_dim: int, dropout: float, num_targets: int) -> nn.Module:
+        return nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
             nn.ReLU(),
             nn.Dropout(float(dropout)),
             nn.Linear(hidden_dim, num_targets),
         )
 
-    def forward(self, batch: Batch) -> Tensor:
-        """Return raw regression values or binary-classification logits."""
+    def _graph_features(self, batch: Batch) -> tuple[Tensor, Tensor]:
 
         (
             x,
@@ -137,13 +142,21 @@ class HimNet(BaseMolecularModel):
         )
         interaction_embedding = self.interaction_encoder(x, node_batch)
         if directed_embedding.shape != (num_graphs, self.hidden_dim):
-            raise RuntimeError("directed HimNet encoder returned an invalid graph shape")
+            raise RuntimeError(
+                "directed HimNet encoder returned an invalid graph shape"
+            )
         if interaction_embedding.shape != (num_graphs, self.hidden_dim):
-            raise RuntimeError("interaction HimNet encoder returned an invalid graph shape")
+            raise RuntimeError(
+                "interaction HimNet encoder returned an invalid graph shape"
+            )
 
         graph_embedding = self.dropout(
             F.relu(self.output_layer(directed_embedding + interaction_embedding))
         )
+        return graph_embedding, fp_features
+
+    def forward(self, batch: Batch) -> Tensor:
+        graph_embedding, fp_features = self._graph_features(batch)
         fingerprint_embedding = self.fingerprint_encoder(fp_features)
         fused_embedding = self.feature_fusion(
             torch.stack((graph_embedding, fingerprint_embedding), dim=1)
@@ -175,7 +188,9 @@ class HimNet(BaseMolecularModel):
         assert isinstance(fp_features, Tensor)
 
         if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(f"batch.himnet_x must have shape [N, {self.atom_dim}] with N >= 1")
+            raise ValueError(
+                f"batch.himnet_x must have shape [N, {self.atom_dim}] with N >= 1"
+            )
         if x.dtype != torch.float32 or not torch.isfinite(x).all():
             raise ValueError("batch.himnet_x must contain finite torch.float32 values")
         if (
@@ -187,7 +202,10 @@ class HimNet(BaseMolecularModel):
                 "batch.himnet_edge_index must have shape [2, E] and dtype torch.long"
             )
         edge_count = edge_index.shape[1]
-        if edge_attr.shape != (edge_count, self.bond_dim) or edge_attr.dtype != torch.float32:
+        if (
+            edge_attr.shape != (edge_count, self.bond_dim)
+            or edge_attr.dtype != torch.float32
+        ):
             raise ValueError(
                 f"batch.himnet_edge_attr must have shape [E, {self.bond_dim}] "
                 "and dtype torch.float32"
@@ -200,9 +218,13 @@ class HimNet(BaseMolecularModel):
         ):
             raise ValueError("batch.himnet_reverse_edge_index must have shape [E]")
         if node_batch.shape != (x.shape[0],) or node_batch.dtype != torch.long:
-            raise ValueError("batch.himnet_node_batch must have shape [N] and dtype torch.long")
+            raise ValueError(
+                "batch.himnet_node_batch must have shape [N] and dtype torch.long"
+            )
         if node_type.shape != (x.shape[0],) or node_type.dtype != torch.long:
-            raise ValueError("batch.himnet_node_type must have shape [N] and dtype torch.long")
+            raise ValueError(
+                "batch.himnet_node_type must have shape [N] and dtype torch.long"
+            )
         if any(value.device != x.device for value in values):
             raise ValueError("all HimNet batch tensors must be on the same device")
 
@@ -212,12 +234,14 @@ class HimNet(BaseMolecularModel):
             num_nodes=x.shape[0],
             device=x.device,
             edge_field="himnet_edge_index",
-            forbid_self_loops=True,
+            forbid_self_loops=self.forbid_self_loops,
         )
         if edge_count and (
             reverse_edge_index.min() < 0 or reverse_edge_index.max() >= edge_count
         ):
-            raise ValueError("batch.himnet_reverse_edge_index contains an invalid edge index")
+            raise ValueError(
+                "batch.himnet_reverse_edge_index contains an invalid edge index"
+            )
         if not torch.equal(
             reverse_edge_index[reverse_edge_index],
             torch.arange(edge_count, device=x.device),
@@ -261,20 +285,28 @@ class HimNet(BaseMolecularModel):
         """Require the hierarchy order and relation types emitted by the transform."""
 
         if node_type.min() < 0 or node_type.max() > 2:
-            raise ValueError("batch.himnet_node_type values must be atom=0, motif=1, or global=2")
+            raise ValueError(
+                "batch.himnet_node_type values must be atom=0, motif=1, or global=2"
+            )
         counts = torch.bincount(node_batch, minlength=num_graphs)
         expected_batch = torch.repeat_interleave(
             torch.arange(num_graphs, device=node_batch.device), counts
         )
         if not torch.equal(node_batch, expected_batch):
-            raise ValueError("batch.himnet_node_batch must form contiguous graph segments")
+            raise ValueError(
+                "batch.himnet_node_batch must form contiguous graph segments"
+            )
 
-        motif_present = torch.zeros(num_graphs, dtype=torch.bool, device=node_batch.device)
+        motif_present = torch.zeros(
+            num_graphs, dtype=torch.bool, device=node_batch.device
+        )
         for graph_index, types in enumerate(torch.split(node_type, counts.tolist())):
             atom_count = int((types == 0).sum().item())
             motif_count = int((types == 1).sum().item())
             if atom_count < 1:
-                raise ValueError("each HimNet graph must contain at least one atom node")
+                raise ValueError(
+                    "each HimNet graph must contain at least one atom node"
+                )
             expected_types = torch.cat(
                 (
                     torch.zeros(atom_count, dtype=torch.long, device=types.device),
@@ -301,7 +333,9 @@ class HimNet(BaseMolecularModel):
         global_motif = (source_type == 2) & (target_type == 1)
         atom_global = (source_type == 0) & (target_type == 2)
         global_atom = (source_type == 2) & (target_type == 0)
-        fallback_global_relation = (atom_global | global_atom) & ~motif_present[node_batch[source]]
+        fallback_global_relation = (atom_global | global_atom) & ~motif_present[
+            node_batch[source]
+        ]
         allowed = (
             atom_atom
             | motif_motif
@@ -312,7 +346,9 @@ class HimNet(BaseMolecularModel):
             | fallback_global_relation
         )
         if not bool(allowed.all()):
-            raise ValueError("batch.himnet_edge_index contains an invalid hierarchy relation")
+            raise ValueError(
+                "batch.himnet_edge_index contains an invalid hierarchy relation"
+            )
 
 
 def _positive_int(value: int, field: str) -> None:
@@ -321,7 +357,11 @@ def _positive_int(value: int, field: str) -> None:
 
 
 def _dropout(value: float) -> None:
-    if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value < 1:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (float, int))
+        or not 0 <= value < 1
+    ):
         raise ValueError("dropout must be in [0, 1)")
 
 

@@ -18,9 +18,7 @@ class TypedMessageMLP(nn.Module):
     adjacency tensor for the same ordered atom pair.
     """
 
-    def __init__(
-        self, num_edge_types: int, state_dim: int, hidden_dim: int
-    ) -> None:
+    def __init__(self, num_edge_types: int, state_dim: int, hidden_dim: int) -> None:
         super().__init__()
         _positive_int(num_edge_types, "num_edge_types")
         _positive_int(state_dim, "state_dim")
@@ -29,14 +27,15 @@ class TypedMessageMLP(nn.Module):
         self.state_dim = state_dim
         self.hidden_dim = hidden_dim
         self.networks = nn.ModuleList(
-            [
-                nn.Sequential(
-                    nn.Linear(state_dim, hidden_dim),
-                    nn.ReLU(),
-                    nn.Linear(hidden_dim, state_dim),
-                )
-                for _ in range(num_edge_types)
-            ]
+            self._network(state_dim, hidden_dim) for _ in range(num_edge_types)
+        )
+
+    @staticmethod
+    def _network(state_dim: int, hidden_dim: int) -> nn.Module:
+        return nn.Sequential(
+            nn.Linear(state_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, state_dim),
         )
 
     def reset_parameters(self) -> None:
@@ -46,6 +45,10 @@ class TypedMessageMLP(nn.Module):
             for layer in network:
                 if isinstance(layer, nn.Linear):
                     layer.reset_parameters()
+
+    @staticmethod
+    def _active(edge_type: Tensor, type_index: int) -> Tensor:
+        return edge_type == type_index
 
     def forward(
         self, hidden_states: Tensor, edge_index: Tensor, edge_type: Tensor
@@ -64,7 +67,9 @@ class TypedMessageMLP(nn.Module):
         source, target = edge_index
         edge_messages = hidden_states.new_zeros((edge_count, self.state_dim))
         for type_index, network in enumerate(self.networks):
-            positions = (edge_type == type_index).nonzero(as_tuple=False).flatten()
+            positions = (
+                self._active(edge_type, type_index).nonzero(as_tuple=False).flatten()
+            )
             if positions.numel() == 0:
                 continue
             typed_states = hidden_states[source.index_select(0, positions)]
@@ -103,12 +108,16 @@ class StageGate(nn.Module):
     def forward(self, states: Tensor, stage_input: Tensor) -> Tensor:
         """Project recurrent state to the stage's gathered atom embedding."""
 
-        gate = torch.sigmoid(self.gate_network(torch.cat((states, stage_input), dim=-1)))
+        gate = torch.sigmoid(
+            self.gate_network(torch.cat((states, stage_input), dim=-1))
+        )
         return gate * self.value_network(states)
 
 
 class TypedRecurrentStage(nn.Module):
     """One PotentialNet recurrent stage with tied typed messages and a GRU."""
+
+    message_type = TypedMessageMLP
 
     def __init__(
         self,
@@ -139,7 +148,7 @@ class TypedRecurrentStage(nn.Module):
         self.gather_dim = gather_dim
         self.num_edge_types = num_edge_types
         self.num_steps = num_steps
-        self.message_network = TypedMessageMLP(
+        self.message_network = self.message_type(
             num_edge_types, state_dim, message_hidden_dim
         )
         self.gru = nn.GRUCell(state_dim, state_dim)
@@ -247,7 +256,11 @@ def _positive_widths(values: Sequence[int], field: str) -> tuple[int, ...]:
 
 
 def _dropout(value: float) -> None:
-    if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value < 1:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (float, int))
+        or not 0 <= value < 1
+    ):
         raise ValueError("dropout must be in [0, 1)")
 
 

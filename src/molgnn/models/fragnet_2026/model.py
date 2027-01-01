@@ -31,10 +31,11 @@ class FragNet(BaseMolecularModel):
     The model consumes a multi-graph view produced by ``add_fragnet_inputs``:
     the canonical atom graph, a BRICS fragment graph, a bond-line graph with
     cosine-angle edge features derived from supplied coordinates, and a
-    bipartite fragment-connection graph.  Graph construction belongs to the
+    graph linking pairs of fragment connections. Graph construction belongs to the
     transform; this module only performs the declared message passing.
     """
 
+    directed_connections = False
     required_batch_fields = (
         "x",
         "edge_index",
@@ -116,6 +117,7 @@ class FragNet(BaseMolecularModel):
                 num_heads=num_heads,
                 bond_edge_in=1,
                 fbond_edge_in=num_frag_connection_features,
+                directed_connections=self.directed_connections,
             )
         )
         for _ in range(num_layers - 1):
@@ -131,21 +133,24 @@ class FragNet(BaseMolecularModel):
                     num_heads=num_heads,
                     bond_edge_in=1,
                     fbond_edge_in=num_frag_connection_features,
+                    directed_connections=self.directed_connections,
                 )
             )
 
         self.dropout = nn.Dropout(self.drop_ratio)
-        # Port of the upstream FTHead3: a 5-layer MLP [2*emb_dim, h1, h2, h3, h4,
-        # num_targets] with per-layer Dropout + activation between layers,
-        # matching the paper's optimized config (h1..h4=256, act="celu").
-        head_dims = [2 * emb_dim, *self.head_hidden_dims, num_targets]
-        self.head_predictor = nn.ModuleList(
-            [nn.Linear(head_dims[i], head_dims[i + 1]) for i in range(len(head_dims) - 1)]
-        )
-        self.head_activation = _ACTIVATIONS[head_act]()
+        self._init_head()
 
-    def forward(self, batch: Batch) -> Tensor:
-        """Return raw regression values or binary classification logits."""
+    def _init_head(self) -> None:
+        head_dims = [2 * self.emb_dim, *self.head_hidden_dims, self.num_targets]
+        self.head_predictor = nn.ModuleList(
+            [
+                nn.Linear(head_dims[i], head_dims[i + 1])
+                for i in range(len(head_dims) - 1)
+            ]
+        )
+        self.head_activation = _ACTIVATIONS[self.head_act]()
+
+    def encode(self, batch: Batch) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
 
         (
             x,
@@ -170,7 +175,12 @@ class FragNet(BaseMolecularModel):
         fbond_graph_features = frag_connection_features
 
         for layer in self.layers:
-            atom_features, fragment_features, bond_graph_features, fbond_graph_features = layer(
+            (
+                atom_features,
+                fragment_features,
+                bond_graph_features,
+                fbond_graph_features,
+            ) = layer(
                 atom_features,
                 edge_index,
                 bond_graph_features,
@@ -204,11 +214,23 @@ class FragNet(BaseMolecularModel):
             reduce="sum",
         )
         fused = torch.cat((atom_pool, fragment_pool), dim=-1)
+        return (
+            atom_features,
+            fragment_features,
+            bond_graph_features,
+            fbond_graph_features,
+            fused,
+        )
+
+    def forward(self, batch: Batch) -> Tensor:
+        fused = self.encode(batch)[-1]
         for layer in self.head_predictor[:-1]:
             fused = self.head_activation(self.dropout(layer(fused)))
         return self.head_predictor[-1](fused)
 
-    def _batch_tensors(self, batch: Batch) -> tuple[
+    def _batch_tensors(
+        self, batch: Batch
+    ) -> tuple[
         Tensor,
         Tensor,
         Tensor,
@@ -260,7 +282,9 @@ class FragNet(BaseMolecularModel):
         assert isinstance(edge_attr_fbonds, Tensor)
 
         if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(f"batch.x must have shape [N, {self.atom_dim}] with N >= 1")
+            raise ValueError(
+                f"batch.x must have shape [N, {self.atom_dim}] with N >= 1"
+            )
         if x.dtype != torch.float32 or not torch.isfinite(x).all():
             raise ValueError("batch.x must contain finite torch.float32 values")
 
@@ -271,28 +295,32 @@ class FragNet(BaseMolecularModel):
             raise ValueError(
                 "batch.frag_index must have shape [2, E_frag] and dtype torch.long"
             )
-        if x_frags.shape[0] and frag_index.shape[1]:
-            if frag_index.min().item() < 0 or frag_index.max().item() >= x_frags.shape[0]:
-                raise ValueError(
-                    "batch.frag_index indices must be in [0, num_fragments)"
-                )
+        if (
+            x_frags.shape[0]
+            and frag_index.shape[1]
+            and (
+                frag_index.min().item() < 0
+                or frag_index.max().item() >= x_frags.shape[0]
+            )
+        ):
+            raise ValueError("batch.frag_index indices must be in [0, num_fragments)")
         if x_frags.shape[1] != self.atom_dim:
             raise ValueError(
                 f"batch.x_frags must have shape [num_fragments, {self.atom_dim}]"
             )
         if x_frags.dtype != torch.float32 or not torch.isfinite(x_frags).all():
             raise ValueError("batch.x_frags must contain finite torch.float32 values")
-        if atom_to_fragment.shape != (x.shape[0],) or atom_to_fragment.dtype != torch.long:
+        if (
+            atom_to_fragment.shape != (x.shape[0],)
+            or atom_to_fragment.dtype != torch.long
+        ):
             raise ValueError(
                 "batch.atom_to_fragment must have shape [N] and dtype torch.long"
             )
         if atom_to_fragment.min().item() < 0:
             raise ValueError("batch.atom_to_fragment indices must be non-negative")
-        if x_frags.shape[0]:
-            if atom_to_fragment.max().item() >= x_frags.shape[0]:
-                raise ValueError(
-                    "batch.atom_to_fragment indices must be < num_fragments"
-                )
+        if x_frags.shape[0] and atom_to_fragment.max().item() >= x_frags.shape[0]:
+            raise ValueError("batch.atom_to_fragment indices must be < num_fragments")
         if frag_batch.shape[0] != x_frags.shape[0] or frag_batch.dtype != torch.long:
             raise ValueError(
                 "batch.frag_batch must have shape [num_fragments] and dtype torch.long"
@@ -300,16 +328,27 @@ class FragNet(BaseMolecularModel):
 
         # Bond-graph (line graph) edges: nodes are directed edges of the atom
         # graph; each node belongs to the same graph as its source atom.
-        if edge_index_bonds_graph.shape[0] != 2 or edge_index_bonds_graph.dtype != torch.long:
+        if (
+            edge_index_bonds_graph.shape[0] != 2
+            or edge_index_bonds_graph.dtype != torch.long
+        ):
             raise ValueError(
                 "batch.edge_index_bonds_graph must have shape [2, E_b] and dtype torch.long"
             )
-        if edge_attr_bonds.shape[0] != edge_index_bonds_graph.shape[1] or edge_attr_bonds.shape[1] != 1:
+        if (
+            edge_attr_bonds.shape[0] != edge_index_bonds_graph.shape[1]
+            or edge_attr_bonds.shape[1] != 1
+        ):
             raise ValueError(
                 "batch.edge_attr_bonds must have shape [E_b, 1] matching edge_index_bonds_graph"
             )
-        if edge_attr_bonds.dtype != torch.float32 or not torch.isfinite(edge_attr_bonds).all():
-            raise ValueError("batch.edge_attr_bonds must contain finite torch.float32 values")
+        if (
+            edge_attr_bonds.dtype != torch.float32
+            or not torch.isfinite(edge_attr_bonds).all()
+        ):
+            raise ValueError(
+                "batch.edge_attr_bonds must contain finite torch.float32 values"
+            )
 
         # Fragment-bond bipartite edges: nodes are connections; each connection
         # belongs to its source connection's graph.
@@ -318,7 +357,9 @@ class FragNet(BaseMolecularModel):
                 "batch.edge_index_fbonds must have shape [2, E_fb] and dtype torch.long"
             )
         if edge_attr_fbonds.shape[0] != edge_index_fbonds.shape[1]:
-            raise ValueError("batch.edge_attr_fbonds row count must match edge_index_fbonds")
+            raise ValueError(
+                "batch.edge_attr_fbonds row count must match edge_index_fbonds"
+            )
         if edge_attr_fbonds.shape[1] != self.num_frag_connection_features:
             raise ValueError(
                 f"batch.edge_attr_fbonds must have width {self.num_frag_connection_features}"
@@ -334,8 +375,13 @@ class FragNet(BaseMolecularModel):
             raise ValueError(
                 "batch.frag_connection_features must contain finite torch.float32 values"
             )
-        if edge_attr_fbonds.dtype != torch.float32 or not torch.isfinite(edge_attr_fbonds).all():
-            raise ValueError("batch.edge_attr_fbonds must contain finite torch.float32 values")
+        if (
+            edge_attr_fbonds.dtype != torch.float32
+            or not torch.isfinite(edge_attr_fbonds).all()
+        ):
+            raise ValueError(
+                "batch.edge_attr_fbonds must contain finite torch.float32 values"
+            )
 
         if any(value.device != x.device for value in values):
             raise ValueError("all FragNet batch tensors must be on the same device")
@@ -358,7 +404,9 @@ class FragNet(BaseMolecularModel):
             forbid_self_loops=False,
         )
         if fragment_graph_count != num_graphs:
-            raise ValueError("batch.frag_batch must cover the same graphs as batch.batch")
+            raise ValueError(
+                "batch.frag_batch must cover the same graphs as batch.batch"
+            )
         if not torch.equal(frag_batch[atom_to_fragment], graph_batch):
             raise ValueError(
                 "batch.atom_to_fragment must assign every atom to a fragment in its graph"
@@ -383,12 +431,19 @@ class FragNet(BaseMolecularModel):
                 forbid_self_loops=False,
             )
 
-        # Fragment-bond graph: source and target are both connection indices,
-        # so the standard validate_batched_molecular_graph would work, but
-        # the cross-graph property is structurally guaranteed by construction
-        # (a connection only connects to connections sharing one of its
-        # parent fragments, which all belong to the same molecule). The
-        # shape / dtype / device checks above already gate the field.
+        if self.directed_connections:
+            if frag_connection_features.size(0) != frag_index.size(1):
+                raise ValueError(
+                    "EXP1s requires one connection per directed fragment edge"
+                )
+            validate_batched_molecular_graph(
+                edge_index_fbonds,
+                frag_batch[frag_index[0]],
+                num_nodes=frag_index.size(1),
+                device=x.device,
+                edge_field="edge_index_fbonds",
+                forbid_self_loops=False,
+            )
 
         return (
             x,
@@ -424,9 +479,7 @@ class FragNet(BaseMolecularModel):
                 f"batch.{field}_index must have shape [2, E] and dtype torch.long"
             )
         if edge_attr.shape != (edge_index.shape[1], bond_dim):
-            raise ValueError(
-                f"batch.{field}_attr must have shape [E, {bond_dim}]"
-            )
+            raise ValueError(f"batch.{field}_attr must have shape [E, {bond_dim}]")
         if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
             raise ValueError(
                 f"batch.{field}_attr must contain finite torch.float32 values"

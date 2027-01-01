@@ -98,8 +98,8 @@ def prepare_geometry_dataset(dataset: MolecularDataset) -> GeometryDatasetResult
 
     samples: list[MolecularData] = []
     records: list[GeometryRecord] = []
-    for index in range(len(dataset)):
-        sample, record = ensure_sample_geometry(dataset[index])
+    for molecule in dataset:
+        sample, record = ensure_sample_geometry(molecule)
         samples.append(sample)
         records.append(record)
     return GeometryDatasetResult(
@@ -129,8 +129,16 @@ def ensure_sample_geometry(data: MolecularData) -> tuple[MolecularData, Geometry
         assert isinstance(existing_atomic_number, Tensor)
         atomic_number = existing_atomic_number
         pos = existing_pos
-        source: Literal["native", "etkdg_v3"] = "native"
-        optimizer = "native"
+        generated = getattr(data, "geometry_is_proxy", None)
+        proxy = (
+            isinstance(generated, Tensor)
+            and generated.numel() == 1
+            and bool(generated.item())
+        )
+        source: Literal["native", "etkdg_v3"] = "etkdg_v3" if proxy else "native"
+        optimizer = (
+            getattr(data, "geometry_optimizer", "UNKNOWN") if proxy else "native"
+        )
     else:
         if not smiles:
             raise GeometryError(f"sample {sample} is missing source SMILES metadata")
@@ -155,7 +163,16 @@ def ensure_sample_geometry(data: MolecularData) -> tuple[MolecularData, Geometry
                 raise GeometryError(
                     f"sample {sample} atomic_number does not match source SMILES atom order"
                 )
-        coordinates, numbers, optimizer = _cached_etkdg_geometry(smiles)
+        if molecule.GetNumAtoms() == 1:
+            coordinates, numbers, optimizer = (
+                ((0.0, 0.0, 0.0),),
+                tuple(atomic_number.tolist()),
+                "single_atom",
+            )
+        else:
+            full_positions, full_numbers, optimizer = _cached_etkdg_geometry(smiles)
+            coordinates = full_positions[: molecule.GetNumAtoms()]
+            numbers = full_numbers[: molecule.GetNumAtoms()]
         if numbers != tuple(int(value) for value in atomic_number.tolist()):
             raise GeometryError(
                 f"sample {sample} ETKDG atom order does not match canonical features"
@@ -166,6 +183,7 @@ def ensure_sample_geometry(data: MolecularData) -> tuple[MolecularData, Geometry
     transformed = data.clone()
     transformed.atomic_number = atomic_number
     transformed.pos = pos
+    transformed.geometry_optimizer = optimizer
     transformed.geometry_is_proxy = torch.tensor(
         [source == "etkdg_v3"], dtype=torch.bool, device=x.device
     )
@@ -178,6 +196,33 @@ def ensure_sample_geometry(data: MolecularData) -> tuple[MolecularData, Geometry
     )
 
 
+def explicit_hydrogen_geometry(
+    data: MolecularData, molecule: Chem.Mol
+) -> tuple[Chem.Mol, Tensor]:
+    """Recover all atoms of the shared conformer, preserving supplied native coordinates."""
+    if data.pos is None or data.pos.size(0) != molecule.GetNumAtoms():
+        raise GeometryError("Expected an atom-aligned coordinate view")
+    marker = getattr(data, "geometry_is_proxy", None)
+    if marker is None or not bool(marker.item()):
+        return molecule, data.pos
+    molecule_h = Chem.AddHs(molecule)
+    if molecule_h.GetNumAtoms() == molecule.GetNumAtoms():
+        return molecule, data.pos
+    coordinates, numbers, _ = _cached_etkdg_geometry(data.smiles)
+    if numbers != tuple(atom.GetAtomicNum() for atom in molecule_h.GetAtoms()):
+        raise GeometryError(
+            "Explicit hydrogens do not match the shared ETKDG atom order"
+        )
+    positions = data.pos.new_tensor(coordinates)
+    if molecule.GetNumAtoms() == 1:
+        positions = positions - positions[:1] + data.pos
+    elif not torch.equal(positions[: molecule.GetNumAtoms()], data.pos):
+        raise GeometryError(
+            "Hydrogen coordinates require the original shared ETKDG geometry"
+        )
+    return molecule_h, positions
+
+
 @lru_cache(maxsize=16384)
 def _cached_etkdg_geometry(
     source_smiles: str,
@@ -185,11 +230,8 @@ def _cached_etkdg_geometry(
     molecule = Chem.MolFromSmiles(source_smiles)
     if molecule is None or molecule.GetNumAtoms() < 1:
         raise GeometryError(f"cannot build ETKDG geometry for {source_smiles!r}")
-    atomic_numbers = tuple(atom.GetAtomicNum() for atom in molecule.GetAtoms())
-    if molecule.GetNumAtoms() == 1:
-        return (((0.0, 0.0, 0.0),), atomic_numbers, "single_atom")
-
     molecule_h = Chem.AddHs(molecule)
+    atomic_numbers = tuple(atom.GetAtomicNum() for atom in molecule_h.GetAtoms())
     parameters = AllChem.ETKDGv3()
     parameters.randomSeed = ETKDG_V3_SEED
     if AllChem.EmbedMolecule(molecule_h, parameters) != 0:
@@ -219,11 +261,11 @@ def _cached_etkdg_geometry(
             float(conformer.GetAtomPosition(index).y),
             float(conformer.GetAtomPosition(index).z),
         )
-        for index in range(molecule.GetNumAtoms())
+        for index in range(molecule_h.GetNumAtoms())
     )
     pos = torch.tensor(coordinates, dtype=torch.float32)
     _validate_pos(
-        pos, molecule.GetNumAtoms(), torch.device("cpu"), sample=source_smiles
+        pos, molecule_h.GetNumAtoms(), torch.device("cpu"), sample=source_smiles
     )
     return coordinates, atomic_numbers, optimizer
 

@@ -26,22 +26,23 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from .layers import MLP
+from .model import _graph_segment_statistics
 
 
-def fourier_encode_dist(x: Tensor, num_encodings: int = 4, include_self: bool = True) -> Tensor:
+def fourier_encode_dist(
+    x: Tensor, num_encodings: int = 4, include_self: bool = True
+) -> Tensor:
     """Official Fourier encoding: sin/cos at scales ``2**k`` plus raw value."""
 
     original = x.unsqueeze(-1)
-    scales = torch.pow(
-        2.0, torch.arange(num_encodings, device=x.device, dtype=x.dtype)
-    )
+    scales = torch.pow(2.0, torch.arange(num_encodings, device=x.device, dtype=x.dtype))
     scaled = original / scales
     encoded = torch.cat([scaled.sin(), scaled.cos()], dim=-1)
     if include_self:
         encoded = torch.cat([encoded, original], dim=-1)
     # The official helper ends with a bare squeeze(); with the source's
     # [E, 1] distance inputs this yields [E, 2k + 1].
-    return encoded.squeeze()
+    return encoded.reshape(x.size(0), encoded.size(-1))
 
 
 class Net3DLayer(nn.Module):
@@ -196,7 +197,9 @@ class Net3D(nn.Module):
                 last_activation="none",
             )
 
-        effective_readout_hidden = hidden_dim if readout_hidden_dim is None else readout_hidden_dim
+        effective_readout_hidden = (
+            hidden_dim if readout_hidden_dim is None else readout_hidden_dim
+        )
         self.readout_aggregators = list(readout_aggregators)
         # NOTE: the official module passes only mid_batch_norm here even when
         # readout_batchnorm=True, so single-layer readouts carry no BatchNorm.
@@ -218,43 +221,21 @@ class Net3D(nn.Module):
     ) -> Tensor:
         num_nodes = positions.shape[0]
         x = self.node_embedding.unsqueeze(0).expand(num_nodes, -1)
-        distances = torch.norm(positions[edge_index[0]] - positions[edge_index[1]], p=2, dim=-1).unsqueeze(-1)
-        edge_state = F.silu(self.edge_input(fourier_encode_dist(distances, self.fourier_encodings)))
+        distances = torch.norm(
+            positions[edge_index[0]] - positions[edge_index[1]], p=2, dim=-1
+        ).unsqueeze(-1)
+        edge_state = F.silu(
+            self.edge_input(fourier_encode_dist(distances, self.fourier_encodings))
+        )
         for layer in self.mp_layers:
             x, edge_state = layer(x, edge_state, edge_index, num_nodes)
         if self.node_wise_output_layers > 0:
             x = self.node_wise_output_network(x)
 
-        statistics_total = x.new_zeros((num_conformers, x.shape[1]))
-        statistics_total.index_add_(0, conformer_node_batch, x)
-        counts = (
-            torch.bincount(conformer_node_batch, minlength=num_conformers)
-            .unsqueeze(-1)
-            .to(x.dtype)
+        statistics = _graph_segment_statistics(x, conformer_node_batch, num_conformers)
+        readout = torch.cat(
+            [statistics[name] for name in self.readout_aggregators], dim=-1
         )
-        minimum = x.new_full((num_conformers, x.shape[1]), float("inf"))
-        minimum.scatter_reduce_(
-            0,
-            conformer_node_batch.unsqueeze(-1).expand_as(x),
-            x,
-            reduce="amin",
-            include_self=True,
-        )
-        maximum = x.new_full((num_conformers, x.shape[1]), float("-inf"))
-        maximum.scatter_reduce_(
-            0,
-            conformer_node_batch.unsqueeze(-1).expand_as(x),
-            x,
-            reduce="amax",
-            include_self=True,
-        )
-        statistics = {
-            "mean": statistics_total / counts.clamp_min(1.0),
-            "min": minimum,
-            "max": maximum,
-            "sum": statistics_total,
-        }
-        readout = torch.cat([statistics[name] for name in self.readout_aggregators], dim=-1)
         return self.output(readout)
 
 

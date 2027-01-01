@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Sequence
 
 import torch
@@ -14,7 +15,74 @@ from ..contracts import validate_batched_molecular_graph
 from .layers import GaussianHistogramReadout, SafeBatchNorm1d, WeaveModule
 
 
-class Weave(BaseMolecularModel):
+class WeaveInputs(BaseMolecularModel):
+    atom_dim: int
+    pair_dim: int
+    required_batch_fields: tuple[str, ...]
+
+    def _batch_tensors(
+        self, batch: Batch
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
+        """Fetch and validate the architecture-specific sparse pair contract."""
+
+        names = self.required_batch_fields
+        values = tuple(getattr(batch, name, None) for name in names)
+        if not all(isinstance(value, Tensor) for value in values):
+            raise ValueError(f"batch must provide {', '.join(names)} tensors")
+        x, pair_index, pair_attr, graph_batch = values
+        assert isinstance(x, Tensor)
+        assert isinstance(pair_index, Tensor)
+        assert isinstance(pair_attr, Tensor)
+        assert isinstance(graph_batch, Tensor)
+
+        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
+            raise ValueError(
+                f"batch.x must have shape [N, {self.atom_dim}] with N >= 1"
+            )
+        if x.dtype != torch.float32 or not torch.isfinite(x).all():
+            raise ValueError("batch.x must contain finite torch.float32 values")
+        if (
+            pair_index.ndim != 2
+            or pair_index.shape[0] != 2
+            or pair_index.dtype != torch.long
+        ):
+            raise ValueError(
+                "batch.weave_pair_index must have shape [2, Q] and dtype torch.long"
+            )
+        pair_count = pair_index.shape[1]
+        if pair_attr.shape != (pair_count, self.pair_dim):
+            raise ValueError(
+                f"batch.weave_pair_attr must have shape [Q, {self.pair_dim}]"
+            )
+        if pair_attr.dtype != torch.float32 or not torch.isfinite(pair_attr).all():
+            raise ValueError(
+                "batch.weave_pair_attr must contain finite torch.float32 values"
+            )
+        if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
+            raise ValueError("batch.batch must have shape [N] and dtype torch.long")
+        if (
+            pair_index.device != x.device
+            or pair_attr.device != x.device
+            or graph_batch.device != x.device
+        ):
+            raise ValueError(
+                "batch.x, weave pair tensors, and graph assignments must share a device"
+            )
+        if pair_count and (pair_index.min() < 0 or pair_index.max() >= x.shape[0]):
+            raise ValueError("batch.weave_pair_index contains an invalid node index")
+
+        num_graphs = validate_batched_molecular_graph(
+            pair_index,
+            graph_batch,
+            num_nodes=x.shape[0],
+            device=x.device,
+            edge_field="weave_pair_index",
+            forbid_self_loops=False,
+        )
+        return x, pair_attr, pair_index, graph_batch, num_graphs
+
+
+class Weave(WeaveInputs):
     """Two-state molecular graph convolution with Gaussian-histogram pooling.
 
     ``weave_pair_index`` represents ordered atom pairs.  Its first endpoint
@@ -121,9 +189,7 @@ class Weave(BaseMolecularModel):
         self.predictor_layers = nn.ModuleList(
             [
                 nn.Linear(input_dim, output_dim)
-                for input_dim, output_dim in zip(
-                    predictor_dims[:-1], predictor_dims[1:], strict=True
-                )
+                for input_dim, output_dim in itertools.pairwise(predictor_dims)
             ]
         )
 
@@ -150,67 +216,6 @@ class Weave(BaseMolecularModel):
         atom_states = torch.tanh(self.final_atom_projection(atom_states))
         atom_states = self.final_atom_norm(atom_states)
         return self.histogram_readout(atom_states, graph_batch, num_graphs)
-
-    def _batch_tensors(
-        self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        """Fetch and validate the architecture-specific sparse pair contract."""
-
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
-        x, pair_index, pair_attr, graph_batch = values
-        assert isinstance(x, Tensor)
-        assert isinstance(pair_index, Tensor)
-        assert isinstance(pair_attr, Tensor)
-        assert isinstance(graph_batch, Tensor)
-
-        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(f"batch.x must have shape [N, {self.atom_dim}] with N >= 1")
-        if x.dtype != torch.float32 or not torch.isfinite(x).all():
-            raise ValueError("batch.x must contain finite torch.float32 values")
-        if (
-            pair_index.ndim != 2
-            or pair_index.shape[0] != 2
-            or pair_index.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.weave_pair_index must have shape [2, Q] and dtype torch.long"
-            )
-        pair_count = pair_index.shape[1]
-        if pair_attr.shape != (pair_count, self.pair_dim):
-            raise ValueError(
-                f"batch.weave_pair_attr must have shape [Q, {self.pair_dim}]"
-            )
-        if pair_attr.dtype != torch.float32 or not torch.isfinite(pair_attr).all():
-            raise ValueError(
-                "batch.weave_pair_attr must contain finite torch.float32 values"
-            )
-        if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
-            raise ValueError("batch.batch must have shape [N] and dtype torch.long")
-        if (
-            pair_index.device != x.device
-            or pair_attr.device != x.device
-            or graph_batch.device != x.device
-        ):
-            raise ValueError(
-                "batch.x, weave pair tensors, and graph assignments must share a device"
-            )
-        if pair_count and (
-            pair_index.min() < 0 or pair_index.max() >= x.shape[0]
-        ):
-            raise ValueError("batch.weave_pair_index contains an invalid node index")
-
-        num_graphs = validate_batched_molecular_graph(
-            pair_index,
-            graph_batch,
-            num_nodes=x.shape[0],
-            device=x.device,
-            edge_field="weave_pair_index",
-            forbid_self_loops=False,
-        )
-        return x, pair_attr, pair_index, graph_batch, num_graphs
 
 
 def _positive_int(value: int, field: str) -> None:

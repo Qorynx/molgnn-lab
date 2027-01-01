@@ -9,7 +9,7 @@ from torch_geometric.data import Batch
 
 from ..base import BaseMolecularModel
 from ..contracts import validate_batched_molecular_graph
-from .layers import GRUUpdate, GatedGraphReadout, TypedEdgeMessage
+from .layers import GatedGraphReadout, GRUUpdate, TypedEdgeMessage
 
 
 class MPNN(BaseMolecularModel):
@@ -99,7 +99,9 @@ class MPNN(BaseMolecularModel):
         edge_type_field = self.edge_type_field
         edge_count = edge_index.shape[1] if edge_index.ndim == 2 else -1
         if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(f"batch.x must have shape [N, {self.atom_dim}] with N >= 1")
+            raise ValueError(
+                f"batch.x must have shape [N, {self.atom_dim}] with N >= 1"
+            )
         if x.dtype != torch.float32:
             raise ValueError("batch.x must have dtype torch.float32")
         if (
@@ -130,7 +132,9 @@ class MPNN(BaseMolecularModel):
             edge_field=edge_index_field,
             forbid_self_loops=True,
         )
-        if edge_count and (edge_type.min() < 0 or edge_type.max() >= self.num_edge_types):
+        if edge_count and (
+            edge_type.min() < 0 or edge_type.max() >= self.num_edge_types
+        ):
             raise ValueError(f"batch.{edge_type_field} contains an invalid edge type")
         return x, edge_index, edge_type, graph_batch, num_graphs
 

@@ -5,12 +5,14 @@ from __future__ import annotations
 import copy
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal, cast
 
 import yaml
+
+from .method_profiles import LEGACY_PROFILE
 
 
 class ConfigError(ValueError):
@@ -42,6 +44,7 @@ class DataConfig:
     ligand_path_column: str | None = None
     protein_path_column: str | None = None
     strip_hydrogens: bool = True
+    split_seed: int | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,7 @@ class ModelConfig:
 
     name: str
     parameters: Mapping[str, object]
+    profile: str = LEGACY_PROFILE
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,7 @@ class ModelOverrideConfig:
 
     parameters: Mapping[str, object]
     training: Mapping[str, object]
+    profile: str = LEGACY_PROFILE
 
 
 @dataclass(frozen=True)
@@ -66,11 +71,28 @@ class TrainingConfig:
     batch_size: int
     learning_rate: float
     weight_decay: float
-    patience: int
+    patience: int | None
     monitor: str
     monitor_mode: Literal["min", "max"]
     device: Literal["cpu", "cuda", "auto"]
     num_workers: int
+    optimizer: str = "adamw"
+    scheduler: str = "none"
+    scheduler_parameters: Mapping[str, object] = field(default_factory=dict)
+    learning_rate_overrides: Mapping[str, float] = field(default_factory=dict)
+    amsgrad: bool = False
+    max_grad_norm: float | None = None
+    grad_norm_scope: Literal["global", "parameter"] = "global"
+    max_steps: int | None = None
+    ema_decay: float | None = None
+    ema_warmup: bool = False
+    optimizer_eps: float = 1e-8
+    shuffle: bool = True
+    drop_last: bool = False
+    optimizer_betas: tuple[float, float] = (0.9, 0.999)
+    adadelta_rho: float = 0.9
+    minimum_epochs: int = 0
+    min_batch_fraction: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -91,6 +113,8 @@ class ResolvedConfig:
     models: tuple[str, ...] | None
     model_overrides: Mapping[str, ModelOverrideConfig]
     model_families: tuple[str, ...] | None = None
+    explicit_training: Mapping[str, object] = field(default_factory=dict)
+    target_scaling_explicit: bool = True
 
     @property
     def num_targets(self) -> int:
@@ -109,6 +133,7 @@ _SECTION_KEYS: dict[str, frozenset[str]] = {
             "id_column",
             "split",
             "split_seed_mode",
+            "split_seed",
             "split_ratios",
             "split_column",
             "invalid_smiles",
@@ -117,7 +142,7 @@ _SECTION_KEYS: dict[str, frozenset[str]] = {
             "strip_hydrogens",
         }
     ),
-    "model": frozenset({"name", "parameters"}),
+    "model": frozenset({"name", "parameters", "profile"}),
     "training": frozenset(
         {
             "epochs",
@@ -125,19 +150,38 @@ _SECTION_KEYS: dict[str, frozenset[str]] = {
             "learning_rate",
             "weight_decay",
             "patience",
+            "minimum_epochs",
             "monitor",
             "monitor_mode",
             "device",
             "num_workers",
+            "optimizer",
+            "scheduler",
+            "scheduler_parameters",
+            "learning_rate_overrides",
+            "amsgrad",
+            "max_grad_norm",
+            "grad_norm_scope",
+            "max_steps",
+            "ema_decay",
+            "ema_warmup",
+            "optimizer_eps",
+            "optimizer_betas",
+            "adadelta_rho",
+            "shuffle",
+            "drop_last",
+            "min_batch_fraction",
         }
     ),
     "task": frozenset({"type", "loss", "metrics", "target_scaling"}),
 }
-_MODEL_OVERRIDE_KEYS = frozenset({"parameters", "training"})
+_MODEL_OVERRIDE_KEYS = frozenset({"parameters", "training", "profile"})
 _CONTEXT_PARAMETER_KEYS = frozenset(
     {"atom_dim", "bond_dim", "num_targets", "feature_schema_version"}
 )
-_TOP_LEVEL_KEYS = frozenset({"extends", "models", "model_families", "model_overrides", *_SECTION_KEYS})
+_TOP_LEVEL_KEYS = frozenset(
+    {"extends", "models", "model_families", "model_overrides", *_SECTION_KEYS}
+)
 
 _DEFAULT_MODEL: dict[str, object] = {"name": "gcn_baseline", "parameters": {}}
 
@@ -151,6 +195,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
         "id_column": None,
         "split": "random",
         "split_seed_mode": "first_experiment_seed",
+        "split_seed": None,
         "split_ratios": [0.8, 0.1, 0.1],
         "split_column": None,
         "invalid_smiles": "error",
@@ -168,6 +213,10 @@ _DEFAULT_CONFIG: dict[str, Any] = {
         "monitor_mode": "min",
         "device": "auto",
         "num_workers": 0,
+        "optimizer": "adamw",
+        "scheduler": "none",
+        "scheduler_parameters": {},
+        "learning_rate_overrides": {},
     },
     "task": {
         "type": "regression",
@@ -178,7 +227,7 @@ _DEFAULT_CONFIG: dict[str, Any] = {
 
 _REGRESSION_METRICS = frozenset({"rmse", "mae", "r2"})
 _CLASSIFICATION_METRICS = frozenset(
-    {"roc_auc", "prc_auc", "accuracy", "balanced_accuracy"}
+    {"roc_auc", "average_precision", "prc_auc", "accuracy", "balanced_accuracy"}
 )
 
 
@@ -273,7 +322,10 @@ def _merge_raw(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str
         previous = merged.get(section, {})
         if not isinstance(previous, Mapping):
             previous = {}
-        merged[section] = {**dict(previous), **dict(value)}
+        if section == "training":
+            merged[section] = merge_training(previous, value)
+        else:
+            merged[section] = {**dict(previous), **dict(value)}
     if "models" in override and "model" not in override:
         merged.pop("model", None)
     if "model" in override and "models" not in override:
@@ -313,6 +365,9 @@ def _merge_model_overrides(base: object, override: object) -> dict[str, Any]:
         for section in _MODEL_OVERRIDE_KEYS:
             if section not in current_mapping:
                 continue
+            if section == "profile":
+                model_override[section] = current_mapping[section]
+                continue
             previous_section = model_override.get(section, {})
             previous_values = (
                 dict(previous_section) if isinstance(previous_section, Mapping) else {}
@@ -321,8 +376,31 @@ def _merge_model_overrides(base: object, override: object) -> dict[str, Any]:
             current_values = (
                 dict(current_section) if isinstance(current_section, Mapping) else {}
             )
-            model_override[section] = {**previous_values, **current_values}
+            if section == "training":
+                model_override[section] = merge_training(
+                    previous_values, current_values
+                )
+            else:
+                model_override[section] = {**previous_values, **current_values}
         merged[name] = model_override
+    return merged
+
+
+def merge_training(
+    base: Mapping[str, object], overrides: Mapping[str, object]
+) -> dict[str, object]:
+    """Keep schedule-specific settings only while the selected schedule applies."""
+    merged = {**base, **overrides}
+    schedule_args = overrides.get("scheduler_parameters")
+    if "scheduler_parameters" in overrides and not isinstance(schedule_args, Mapping):
+        raise ConfigError("training.scheduler_parameters must be a mapping")
+    if "scheduler" in overrides and overrides["scheduler"] != base.get("scheduler"):
+        merged["scheduler_parameters"] = overrides.get("scheduler_parameters", {})
+    elif schedule_args:
+        merged["scheduler_parameters"] = {
+            **base.get("scheduler_parameters", {}),
+            **schedule_args,
+        }
     return merged
 
 
@@ -330,6 +408,8 @@ def _load_raw_with_defaults(path: Path) -> dict[str, Any]:
     raw = _read_yaml(path)
     _validate_raw_mapping(raw, source=path)
 
+    explicit_training = dict(raw.get("training", {}))
+    explicit_task = dict(raw.get("task", {}))
     extends = raw.get("extends")
     if extends is not None:
         if not isinstance(extends, str) or not extends.strip():
@@ -340,10 +420,16 @@ def _load_raw_with_defaults(path: Path) -> dict[str, Any]:
         if "extends" in base_raw:
             raise ConfigError("Only one config inheritance level is supported")
         merged = _merge_raw(_DEFAULT_CONFIG, base_raw)
+        explicit_training = merge_training(
+            base_raw.get("training", {}), explicit_training
+        )
+        explicit_task = {**base_raw.get("task", {}), **explicit_task}
     else:
         merged = copy.deepcopy(_DEFAULT_CONFIG)
 
     resolved = _merge_raw(merged, raw)
+    resolved["_explicit_training"] = explicit_training
+    resolved["_target_scaling_explicit"] = "target_scaling" in explicit_task
     task = resolved.get("task")
     if isinstance(task, dict) and "metrics" not in task:
         task["metrics"] = (
@@ -466,6 +552,10 @@ def _model_overrides(
         resolved[name] = ModelOverrideConfig(
             parameters=MappingProxyType(copy.deepcopy(dict(parameters))),
             training=MappingProxyType(copy.deepcopy(dict(training))),
+            profile=_string(
+                raw_override.get("profile", LEGACY_PROFILE),
+                field=f"model_overrides.{name}.profile",
+            ),
         )
     if selected_models is not None:
         inactive = sorted(set(resolved) - set(selected_models))
@@ -489,7 +579,19 @@ def _legacy_model(raw: Mapping[str, Any]) -> ModelConfig | None:
     return ModelConfig(
         name=_string(value.get("name", _DEFAULT_MODEL["name"]), field="model.name"),
         parameters=MappingProxyType(copy.deepcopy(dict(parameters))),
+        profile=_string(value.get("profile", LEGACY_PROFILE), field="model.profile"),
     )
+
+
+def _optimizer_betas(raw: object) -> tuple[float, float]:
+    if not isinstance(raw, (tuple, list)) or len(raw) != 2:
+        raise ConfigError("training.optimizer_betas must contain two decay rates")
+    first, second = (
+        _number(value, field="training.optimizer_betas", minimum=0.0) for value in raw
+    )
+    if max(first, second) >= 1:
+        raise ConfigError("training.optimizer_betas must be in [0, 1)")
+    return first, second
 
 
 def _training_config_from_mapping(raw: Mapping[str, object]) -> TrainingConfig:
@@ -499,6 +601,92 @@ def _training_config_from_mapping(raw: Mapping[str, object]) -> TrainingConfig:
     device = _string(raw["device"], field="training.device")
     if device not in {"cpu", "cuda", "auto"}:
         raise ConfigError("'training.device' must be cpu, cuda, or auto")
+    optimizer = _string(raw.get("optimizer", "adamw"), field="training.optimizer")
+    if optimizer not in {"adam", "adamw", "adamw_raw_eps", "adadelta"}:
+        raise ConfigError(
+            "training.optimizer must be adam, adamw, adamw_raw_eps or adadelta"
+        )
+    adadelta_rho = _number(
+        raw.get("adadelta_rho", 0.9), field="training.adadelta_rho", minimum=0.0
+    )
+    if adadelta_rho > 1:
+        raise ConfigError("training.adadelta_rho must be in [0, 1]")
+    scheduler = _string(raw.get("scheduler", "none"), field="training.scheduler")
+    schedules = {
+        "none",
+        "noam",
+        "step",
+        "epoch_step",
+        "plateau",
+        "cosine",
+        "epoch_cosine",
+        "epoch_linear",
+        "exponential",
+        "fractional_exponential",
+        "exponential_plateau",
+        "polynomial",
+        "staged_plateau",
+    }
+    if scheduler not in schedules:
+        raise ConfigError(f"training.scheduler must be one of {sorted(schedules)}")
+    ema_decay = raw.get("ema_decay")
+    if ema_decay is not None:
+        ema_decay = _number(ema_decay, field="training.ema_decay")
+        if not 0 < ema_decay < 1:
+            raise ConfigError(
+                "training.ema_decay must be strictly between zero and one"
+            )
+    ema_warmup = raw.get("ema_warmup", False)
+    if not isinstance(ema_warmup, bool):
+        raise ConfigError("training.ema_warmup must be a boolean")
+    optimizer_eps = _number(
+        raw.get("optimizer_eps", 1e-8), field="training.optimizer_eps"
+    )
+    if optimizer_eps <= 0:
+        raise ConfigError("training.optimizer_eps must be positive")
+    max_steps = raw.get("max_steps")
+    if max_steps is not None:
+        max_steps = _integer(max_steps, field="training.max_steps", minimum=1)
+    drop_last = raw.get("drop_last", False)
+    if not isinstance(drop_last, bool):
+        raise ConfigError("training.drop_last must be a boolean")
+    min_batch_fraction = _number(
+        raw.get("min_batch_fraction", 0.0),
+        field="training.min_batch_fraction",
+        minimum=0.0,
+    )
+    if min_batch_fraction > 1:
+        raise ConfigError("training.min_batch_fraction must be in [0, 1]")
+    shuffle = raw.get("shuffle", True)
+    if not isinstance(shuffle, bool):
+        raise ConfigError("training.shuffle must be a boolean")
+    amsgrad = raw.get("amsgrad", False)
+    if not isinstance(amsgrad, bool):
+        raise ConfigError("training.amsgrad must be a boolean")
+    if optimizer == "adadelta" and amsgrad:
+        raise ConfigError("training.amsgrad is incompatible with adadelta")
+    grad_norm_scope = raw.get("grad_norm_scope", "global")
+    if grad_norm_scope not in ("global", "parameter"):
+        raise ConfigError("training.grad_norm_scope must be global or parameter")
+    max_grad_norm = raw.get("max_grad_norm")
+    if max_grad_norm is not None:
+        max_grad_norm = _number(max_grad_norm, field="training.max_grad_norm")
+        if max_grad_norm <= 0:
+            raise ConfigError("training.max_grad_norm must be positive")
+    scheduler_parameters = raw.get("scheduler_parameters", {})
+    if not isinstance(scheduler_parameters, Mapping):
+        raise ConfigError("training.scheduler_parameters must be a mapping")
+    rate_overrides = raw.get("learning_rate_overrides", {})
+    if not isinstance(rate_overrides, Mapping):
+        raise ConfigError(
+            "training.learning_rate_overrides must map parameter prefixes to learning rates"
+        )
+    rate_overrides = {
+        _string(prefix, field="learning_rate_overrides prefix"): _number(
+            rate, field=f"learning_rate_overrides.{prefix}", minimum=0.0
+        )
+        for prefix, rate in rate_overrides.items()
+    }
     return TrainingConfig(
         epochs=_integer(raw["epochs"], field="training.epochs", minimum=1),
         batch_size=_integer(raw["batch_size"], field="training.batch_size", minimum=1),
@@ -508,13 +696,34 @@ def _training_config_from_mapping(raw: Mapping[str, object]) -> TrainingConfig:
         weight_decay=_number(
             raw["weight_decay"], field="training.weight_decay", minimum=0.0
         ),
-        patience=_integer(raw["patience"], field="training.patience", minimum=1),
+        patience=None
+        if raw["patience"] is None
+        else _integer(raw["patience"], field="training.patience", minimum=1),
         monitor=_string(raw["monitor"], field="training.monitor"),
         monitor_mode=cast(Literal["min", "max"], monitor_mode),
         device=cast(Literal["cpu", "cuda", "auto"], device),
         num_workers=_integer(
             raw["num_workers"], field="training.num_workers", minimum=0
         ),
+        optimizer=optimizer,
+        amsgrad=amsgrad,
+        max_grad_norm=max_grad_norm,
+        grad_norm_scope=cast(Literal["global", "parameter"], grad_norm_scope),
+        max_steps=max_steps,
+        ema_decay=ema_decay,
+        ema_warmup=ema_warmup,
+        optimizer_eps=optimizer_eps,
+        optimizer_betas=_optimizer_betas(raw.get("optimizer_betas", (0.9, 0.999))),
+        adadelta_rho=adadelta_rho,
+        minimum_epochs=_integer(
+            raw.get("minimum_epochs", 0), field="training.minimum_epochs", minimum=0
+        ),
+        shuffle=shuffle,
+        drop_last=drop_last,
+        min_batch_fraction=min_batch_fraction,
+        scheduler=scheduler,
+        scheduler_parameters=MappingProxyType(dict(scheduler_parameters)),
+        learning_rate_overrides=MappingProxyType(rate_overrides),
     )
 
 
@@ -546,8 +755,7 @@ def resolve_training_config(
         names = ", ".join(sorted(str(name) for name in unknown))
         raise ConfigError(f"Unknown training override key(s): {names}")
     raw = {field.name: getattr(base, field.name) for field in fields(base)}
-    raw.update(overrides)
-    training = _training_config_from_mapping(raw)
+    training = _training_config_from_mapping(merge_training(raw, overrides))
     _validate_training_monitor(training, task.metrics)
     return training
 
@@ -556,6 +764,20 @@ def load_config(path: Path) -> ResolvedConfig:
     """Load, merge, resolve, and validate one experiment YAML file."""
     config_path = path.expanduser().resolve()
     raw = _load_raw_with_defaults(config_path)
+    return _resolve_config(raw, config_path)
+
+
+def config_from_snapshot(snapshot: Mapping[str, object]) -> ResolvedConfig:
+    """Restore the effective single-run config, excluding derived metadata."""
+    raw = {name: copy.deepcopy(snapshot[name]) for name in _SECTION_KEYS}
+    source = Path.cwd() / "resolved_config.yaml"
+    _validate_raw_mapping(raw, source=source)
+    raw["_explicit_training"] = dict(raw["training"])
+    raw["_target_scaling_explicit"] = snapshot.get("target_scaling_explicit", True)
+    return _resolve_config(raw, source)
+
+
+def _resolve_config(raw: Mapping[str, Any], config_path: Path) -> ResolvedConfig:
 
     experiment_raw = _required_mapping(raw, "experiment")
     data_raw = _required_mapping(raw, "data")
@@ -564,7 +786,8 @@ def load_config(path: Path) -> ResolvedConfig:
 
     configured_models = raw.get("models")
     model_families = (
-        None if raw.get("model_families") is None
+        None
+        if raw.get("model_families") is None
         else _strings(raw["model_families"], field="model_families")
     )
     models = (
@@ -587,6 +810,7 @@ def load_config(path: Path) -> ResolvedConfig:
                 legacy_model.name: ModelOverrideConfig(
                     parameters=legacy_model.parameters,
                     training=MappingProxyType({}),
+                    profile=legacy_model.profile,
                 )
             }
         )
@@ -604,6 +828,9 @@ def load_config(path: Path) -> ResolvedConfig:
         compatibility_model = ModelConfig(
             name=compatibility_name,
             parameters=MappingProxyType(dict(compatibility_parameters)),
+            profile=LEGACY_PROFILE
+            if compatibility_override is None
+            else compatibility_override.profile,
         )
 
     experiment_name = _string(experiment_raw["name"], field="experiment.name")
@@ -647,6 +874,13 @@ def load_config(path: Path) -> ResolvedConfig:
     split_column = _optional_string(
         data_raw.get("split_column"), field="data.split_column"
     )
+    split_seed = data_raw.get("split_seed")
+    if split_seed is not None:
+        split_seed = _integer(split_seed, field="data.split_seed")
+        if split == "predefined" or split_seed_mode == "per_experiment_seed":
+            raise ConfigError(
+                "data.split_seed requires a generated split with first_experiment_seed mode"
+            )
     if split == "predefined" and split_column is None:
         raise ConfigError(
             "'data.split_column' is required when data.split is predefined"
@@ -692,6 +926,7 @@ def load_config(path: Path) -> ResolvedConfig:
         ligand_path_column=ligand_path_column,
         protein_path_column=protein_path_column,
         strip_hydrogens=strip_hydrogens,
+        split_seed=split_seed,
     )
 
     training = _training_config_from_mapping(training_raw)
@@ -707,7 +942,9 @@ def load_config(path: Path) -> ResolvedConfig:
     if task_type == "regression" and loss not in {"mse", "mae"}:
         raise ConfigError("'regression' requires task.loss='mse' or 'mae'")
     if task_type == "binary_classification" and loss != "bce_with_logits":
-        raise ConfigError("'binary_classification' requires task.loss='bce_with_logits'")
+        raise ConfigError(
+            "'binary_classification' requires task.loss='bce_with_logits'"
+        )
     allowed_metrics = (
         _REGRESSION_METRICS if task_type == "regression" else _CLASSIFICATION_METRICS
     )
@@ -737,6 +974,8 @@ def load_config(path: Path) -> ResolvedConfig:
         models=models,
         model_overrides=model_overrides,
         model_families=model_families,
+        explicit_training=MappingProxyType(dict(raw.get("_explicit_training", {}))),
+        target_scaling_explicit=raw.get("_target_scaling_explicit", True),
     )
 
 
@@ -753,9 +992,7 @@ def to_serializable_dict(config: ResolvedConfig) -> dict[str, Any]:
             return str(value)
         if isinstance(value, Mapping):
             return {str(key): convert(item) for key, item in value.items()}
-        if isinstance(value, tuple):
-            return [convert(item) for item in value]
-        if isinstance(value, list):
+        if isinstance(value, (list, tuple)):
             return [convert(item) for item in value]
         return value
 

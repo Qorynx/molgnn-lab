@@ -98,9 +98,7 @@ class InteractionLayer(nn.Module):
     is **not** fed back into the same layer's node update.
     """
 
-    def __init__(
-        self, hidden_dim: int, rbf_dim: int, eta: float = MGCN_ETA
-    ) -> None:
+    def __init__(self, hidden_dim: int, rbf_dim: int, eta: float = MGCN_ETA) -> None:
         super().__init__()
         if eta < 0 or eta > 1:
             raise ValueError("eta must be in [0, 1]")

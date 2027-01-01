@@ -59,6 +59,7 @@ class SphereNet2022(BaseMolecularModel):
         max_atomic_number: Upper bound for the atomic-number vocabulary (default: 118).
     """
 
+    dig_layout = False
     required_batch_fields = (
         "atomic_number",
         "pos",
@@ -95,7 +96,9 @@ class SphereNet2022(BaseMolecularModel):
         if num_targets < 1:
             raise ValueError("num_targets must be positive")
         if activation != "silu":
-            raise ValueError(f"unsupported activation {activation!r}; only 'silu' is supported")
+            raise ValueError(
+                f"unsupported activation {activation!r}; only 'silu' is supported"
+            )
         if output_initializer not in ("glorot_orthogonal", "zeros"):
             raise ValueError(
                 f"output_initializer must be 'glorot_orthogonal' or 'zeros'; got {output_initializer!r}"
@@ -115,50 +118,61 @@ class SphereNet2022(BaseMolecularModel):
         self.num_blocks = num_blocks
         self.readout = readout
 
-        # Bases.
-        self.psi_dist = RadialBasis(
-            num_radial, cutoff=cutoff, envelope_exponent=envelope_exponent
-        )
-        self.psi_angle = CircularBasis(
-            num_spherical, num_radial, cutoff=cutoff
-        )
-        self.psi_torsion = TorsionBasis(
-            num_spherical, num_radial, cutoff=cutoff
-        )
+        def make_bases() -> None:
+            self.psi_dist = RadialBasis(
+                num_radial, cutoff=cutoff, envelope_exponent=envelope_exponent
+            )
+            self.psi_angle = CircularBasis(num_spherical, num_radial, cutoff=cutoff)
+            self.psi_torsion = TorsionBasis(num_spherical, num_radial, cutoff=cutoff)
+
+        if not self.dig_layout:
+            make_bases()
 
         # Embedding block.
-        self.init_e = EmbeddingBlock(
-            num_radial, hidden_dim, max_atomic_number
-        )
+        self.init_e = EmbeddingBlock(num_radial, hidden_dim, max_atomic_number)
 
         # Output block for the initial state.
         self.init_v = OutputBlock(
             hidden_dim, output_dim, num_targets, num_output_layers, output_initializer
         )
 
-        # Interaction blocks.
-        self.blocks = nn.ModuleList([
-            InteractionBlock(
-                hidden_dim,
-                interaction_dim,
-                basis_dim_distance,
-                basis_dim_angle,
-                basis_dim_torsion,
-                num_spherical,
-                num_radial,
-                num_before_skip,
-                num_after_skip,
+        def output_blocks() -> nn.ModuleList:
+            return nn.ModuleList(
+                [
+                    OutputBlock(
+                        hidden_dim,
+                        output_dim,
+                        num_targets,
+                        num_output_layers,
+                        output_initializer,
+                    )
+                    for _ in range(num_blocks)
+                ]
             )
-            for _ in range(num_blocks)
-        ])
 
-        # Output blocks for each interaction depth.
-        self.output_blocks = nn.ModuleList([
-            OutputBlock(
-                hidden_dim, output_dim, num_targets, num_output_layers, output_initializer
-            )
-            for _ in range(num_blocks)
-        ])
+        # DIG constructs the output layers first, which affects the seeded bias initializations.
+        if self.dig_layout:
+            make_bases()
+            self.output_blocks = output_blocks()
+        self.blocks = nn.ModuleList(
+            [
+                InteractionBlock(
+                    hidden_dim,
+                    interaction_dim,
+                    basis_dim_distance,
+                    basis_dim_angle,
+                    basis_dim_torsion,
+                    num_spherical,
+                    num_radial,
+                    num_before_skip,
+                    num_after_skip,
+                )
+                for _ in range(num_blocks)
+            ]
+        )
+
+        if not self.dig_layout:
+            self.output_blocks = output_blocks()
 
         self.reset_parameters()
 
@@ -171,7 +185,7 @@ class SphereNet2022(BaseMolecularModel):
         for block in self.output_blocks:
             block.reset_parameters()
 
-    # --- public interface ---
+    # public interface
 
     def forward(self, batch: Batch) -> Tensor:
         atomic_number = getattr(batch, "atomic_number", None)
@@ -194,9 +208,7 @@ class SphereNet2022(BaseMolecularModel):
             if not isinstance(value, Tensor)
         ]
         if missing:
-            raise ValueError(
-                f"batch is missing tensor field(s): {', '.join(missing)}"
-            )
+            raise ValueError(f"batch is missing tensor field(s): {', '.join(missing)}")
 
         # Validate shapes and indices.
         num_nodes = int(atomic_number.shape[0])
@@ -210,20 +222,16 @@ class SphereNet2022(BaseMolecularModel):
             raise ValueError("spherenet_triplet_edge_index must have shape [2, Q]")
         if torsion_pair.shape[0] != 2:
             raise ValueError("spherenet_torsion_pair_index must have shape [2, R]")
-        if num_edges and (
-            edge_index.min() < 0 or edge_index.max() >= num_nodes
-        ):
+        if num_edges and (edge_index.min() < 0 or edge_index.max() >= num_nodes):
             raise ValueError("spherenet_edge_index has out-of-range atom indices")
         if num_edges and bool(
             (graph_batch[edge_index[0]] != graph_batch[edge_index[1]]).any()
         ):
+            raise ValueError("spherenet_edge_index must not connect different graphs")
+        if num_triplets and (triplet.min() < 0 or triplet.max() >= num_edges):
             raise ValueError(
-                "spherenet_edge_index must not connect different graphs"
+                "spherenet_triplet_edge_index has out-of-range edge indices"
             )
-        if num_triplets and (
-            triplet.min() < 0 or triplet.max() >= num_edges
-        ):
-            raise ValueError("spherenet_triplet_edge_index has out-of-range edge indices")
         if torsion_pair.numel():
             if torsion_pair[0].min() < 0 or torsion_pair[0].max() >= num_triplets:
                 raise ValueError(
@@ -234,38 +242,39 @@ class SphereNet2022(BaseMolecularModel):
                     "spherenet_torsion_pair_index row 1 has out-of-range edge indices"
                 )
 
-        # --- geometry (differentiable) ---
+        # geometry (differentiable)
         dist = compute_distances(pos, edge_index)  # [E]
         angle = compute_angles(pos, edge_index, triplet)  # [Q]
-        torsion = compute_torsions(pos, edge_index, triplet, torsion_pair)  # [Q]
+        torsion = compute_torsions(
+            pos, edge_index, triplet, torsion_pair, exact_zero=self.dig_layout
+        )
 
-        # --- bases ---
+        # bases
         rbf = self.psi_dist(dist)  # [E, N]
-        sbf = self.psi_angle(
-            dist[triplet[0]], torch.cos(angle)
-        )  # [Q, L*N]
+        sbf = self.psi_angle(dist[triplet[0]], torch.cos(angle))  # [Q, L*N]
         t = self.psi_torsion(
-            dist[triplet[0]], torch.cos(angle), torsion
-        )  # [Q, L^2*N]
+            dist[triplet[0]],
+            torch.cos(angle),
+            torsion,
+            dig_angle=angle if self.dig_layout else None,
+        )
 
-        # --- initial edge state ---
+        # initial edge state
         e1, e2 = self.init_e(atomic_number, rbf, edge_index)
 
-        # --- output for initial depth ---
+        # output for initial depth
         v = self.init_v(e2, edge_index, num_nodes)
         u = self._graph_readout(v, graph_batch)
 
-        # --- interaction blocks ---
+        # interaction blocks
         for block, out_block in zip(self.blocks, self.output_blocks):
-            e1, e2 = block(
-                (e1, e2), rbf, sbf, t, triplet[0], triplet[1]
-            )
+            e1, e2 = block((e1, e2), rbf, sbf, t, triplet[0], triplet[1])
             v = out_block(e2, edge_index, num_nodes)
             u = u + self._graph_readout(v, graph_batch)
 
         return u
 
-    # --- internal helpers ---
+    # internal helpers
 
     def _graph_readout(self, atomwise: Tensor, graph_batch: Tensor) -> Tensor:
         num_graphs = int(graph_batch.max().item()) + 1
@@ -273,9 +282,7 @@ class SphereNet2022(BaseMolecularModel):
             return scatter(
                 atomwise, graph_batch, dim=0, dim_size=num_graphs, reduce="mean"
             )
-        return scatter(
-            atomwise, graph_batch, dim=0, dim_size=num_graphs, reduce="sum"
-        )
+        return scatter(atomwise, graph_batch, dim=0, dim_size=num_graphs, reduce="sum")
 
 
 __all__ = ["SphereNet2022"]

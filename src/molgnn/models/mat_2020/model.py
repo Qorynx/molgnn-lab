@@ -33,6 +33,7 @@ featurisation and the dummy-node convention.
 from __future__ import annotations
 
 import copy
+import warnings
 
 import torch
 from torch import Tensor, nn
@@ -42,11 +43,11 @@ from torch_geometric.utils import to_dense_adj, to_dense_batch
 from ..base import BaseMolecularModel
 from ..contracts import validate_batched_molecular_graph
 from .layers import (
+    _AGGREGATION_MODES,
     EncoderLayer,
     LayerNorm,
     MoleculeMultiHeadAttention,
     PositionwiseFeedForward,
-    _AGGREGATION_MODES,
 )
 
 
@@ -134,9 +135,9 @@ class Generator(nn.Module):
         # Mask out padding atoms before aggregation so they contribute zero.
         x_masked = x_dense * mask.unsqueeze(-1).to(x_dense.dtype)
         if self.aggregation_type == "mean":
-            pooled = x_masked.sum(dim=1) / mask.sum(dim=1, keepdim=True).clamp(min=1).to(
-                x_dense.dtype
-            )
+            pooled = x_masked.sum(dim=1) / mask.sum(dim=1, keepdim=True).clamp(
+                min=1
+            ).to(x_dense.dtype)
         elif self.aggregation_type == "sum":
             pooled = x_masked.sum(dim=1)
         else:
@@ -215,6 +216,12 @@ class MAT(BaseMolecularModel):
         if dim_feedforward is None:
             dim_feedforward = d_model
         _positive_int(dim_feedforward, "dim_feedforward")
+        if dim_feedforward != d_model:
+            warnings.warn(
+                "Legacy MAT ignores dim_feedforward and uses d_model for both FFN layers",
+                UserWarning,
+                stacklevel=2,
+            )
         if not 0 <= dropout < 1:
             raise ValueError("dropout must be in [0, 1)")
 
@@ -226,7 +233,7 @@ class MAT(BaseMolecularModel):
         self.d_model = d_model
         self.num_layers = num_layers
         self.num_heads = num_heads
-        self.dim_feedforward = dim_feedforward
+        self.dim_feedforward = d_model
         self.dropout_p = float(dropout)
         self.lambda_attention = lambda_attention
         self.lambda_distance = lambda_distance
@@ -268,7 +275,7 @@ class MAT(BaseMolecularModel):
     def forward(self, batch: Batch) -> Tensor:
         """Return raw regression values or binary classification logits."""
 
-        x, edge_index, edge_attr, pos, graph_batch, num_graphs = self._validate_batch(
+        x, edge_index, _edge_attr, pos, graph_batch, num_graphs = self._validate_batch(
             batch
         )
 
@@ -292,11 +299,13 @@ class MAT(BaseMolecularModel):
         # them here (``np.eye`` equivalent in the upstream).  Padding rows /
         # columns are zeroed by the mask product.
         adj_dense = to_dense_adj(edge_index, batch=graph_batch, max_num_nodes=max_atoms)
-        adj_dense = adj_dense + torch.eye(
-            max_atoms, device=adj_dense.device
-        ).unsqueeze(0)
-        adj_dense = adj_dense * mask.unsqueeze(1).to(adj_dense.dtype) * mask.unsqueeze(2).to(
-            adj_dense.dtype
+        adj_dense = adj_dense + torch.eye(max_atoms, device=adj_dense.device).unsqueeze(
+            0
+        )
+        adj_dense = (
+            adj_dense
+            * mask.unsqueeze(1).to(adj_dense.dtype)
+            * mask.unsqueeze(2).to(adj_dense.dtype)
         )
 
         # Embed (linear + dropout applied to the last dim; works for both
@@ -342,13 +351,9 @@ class MAT(BaseMolecularModel):
                 "batch.edge_index must have shape [2, E] and dtype torch.long"
             )
         if edge_attr.shape != (edge_index.shape[1], self.bond_dim):
-            raise ValueError(
-                f"batch.edge_attr must have shape [E, {self.bond_dim}]"
-            )
+            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
         if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError(
-                "batch.edge_attr must contain finite torch.float32 values"
-            )
+            raise ValueError("batch.edge_attr must contain finite torch.float32 values")
         if edge_index.shape[1] and (
             edge_index.min().item() < 0 or edge_index.max().item() >= x.shape[0]
         ):
@@ -361,18 +366,14 @@ class MAT(BaseMolecularModel):
         if pos.shape[1] != 3:
             raise ValueError("batch.pos must be a 3-D coordinate tensor")
         if pos.dtype != torch.float32 or not torch.isfinite(pos).all():
-            raise ValueError(
-                "batch.pos must contain finite torch.float32 coordinates"
-            )
+            raise ValueError("batch.pos must contain finite torch.float32 coordinates")
         if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
             raise ValueError("batch.batch must have shape [N] and dtype torch.long")
         if any(
             value.device != x.device
             for value in (edge_index, edge_attr, pos, graph_batch)
         ):
-            raise ValueError(
-                "all MAT batch tensors must be on the same device"
-            )
+            raise ValueError("all MAT batch tensors must be on the same device")
 
         # The canonical graph layout stores both directions of each bond
         # with no self-loops, matching the upstream ``MPNEncoder`` assumption.
@@ -420,4 +421,4 @@ def _positive_int(value: int, field: str) -> None:
         raise ValueError(f"{field} must be a positive integer")
 
 
-__all__ = ["MAT", "Embeddings", "Generator", "_AGGREGATION_MODES"]
+__all__ = ["MAT", "_AGGREGATION_MODES", "Embeddings", "Generator"]

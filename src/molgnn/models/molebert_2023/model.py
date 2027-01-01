@@ -22,6 +22,8 @@ from .layers import (
 class MoleBERTEncoder(nn.Module):
     """Checkpoint-compatible bond-aware GIN node encoder."""
 
+    chirality_vocab = NUM_CHIRALITY_TAGS
+
     def __init__(
         self,
         num_layers: int = 5,
@@ -41,7 +43,7 @@ class MoleBERTEncoder(nn.Module):
         self.JK = jk
         self.drop_ratio = float(dropout)
         self.x_embedding1 = nn.Embedding(NUM_ATOM_TYPES, hidden_dim)
-        self.x_embedding2 = nn.Embedding(NUM_CHIRALITY_TAGS, hidden_dim)
+        self.x_embedding2 = nn.Embedding(self.chirality_vocab, hidden_dim)
         nn.init.xavier_uniform_(self.x_embedding1.weight)
         nn.init.xavier_uniform_(self.x_embedding2.weight)
         self.gnns = nn.ModuleList(
@@ -51,16 +53,40 @@ class MoleBERTEncoder(nn.Module):
             [nn.BatchNorm1d(hidden_dim) for _ in range(num_layers)]
         )
 
-    def forward(self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor) -> Tensor:
-        if atom_attr.ndim != 2 or atom_attr.shape[1] != 2 or atom_attr.dtype != torch.long:
-            raise ValueError("Mole-BERT atom attributes must have shape [N, 2] and dtype long")
-        if edge_index.ndim != 2 or edge_index.shape[0] != 2 or edge_index.dtype != torch.long:
+    def forward(
+        self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor
+    ) -> Tensor:
+        if (
+            atom_attr.ndim != 2
+            or atom_attr.shape[1] != 2
+            or atom_attr.dtype != torch.long
+        ):
+            raise ValueError(
+                "Mole-BERT atom attributes must have shape [N, 2] and dtype long"
+            )
+        if (
+            edge_index.ndim != 2
+            or edge_index.shape[0] != 2
+            or edge_index.dtype != torch.long
+        ):
             raise ValueError("edge_index must have shape [2, E] and dtype long")
         if bond_attr.shape != (edge_index.shape[1], 2) or bond_attr.dtype != torch.long:
-            raise ValueError("Mole-BERT bond attributes must have shape [E, 2] and dtype long")
-        if atom_attr.numel() and (atom_attr[:, 0].min() < 0 or atom_attr[:, 0].max() >= NUM_ATOM_TYPES):
+            raise ValueError(
+                "Mole-BERT bond attributes must have shape [E, 2] and dtype long"
+            )
+        if atom_attr.numel() and (
+            atom_attr[:, 0].min() < 0
+            or atom_attr[:, 0].max() >= NUM_ATOM_TYPES
+            or atom_attr[:, 1].min() < 0
+            or atom_attr[:, 1].max() >= self.chirality_vocab
+        ):
             raise ValueError("Mole-BERT atom indices are outside the supported range")
-        if bond_attr.numel() and (bond_attr[:, 0].min() < 0 or bond_attr[:, 0].max() >= 6 or bond_attr[:, 1].min() < 0 or bond_attr[:, 1].max() >= 3):
+        if bond_attr.numel() and (
+            bond_attr[:, 0].min() < 0
+            or bond_attr[:, 0].max() >= 6
+            or bond_attr[:, 1].min() < 0
+            or bond_attr[:, 1].max() >= 3
+        ):
             raise ValueError("Mole-BERT bond indices are outside the supported range")
         h = self.x_embedding1(atom_attr[:, 0]) + self.x_embedding2(atom_attr[:, 1])
         h_list = [h]
@@ -80,10 +106,20 @@ class MoleBERTEncoder(nn.Module):
         return stacked.sum(dim=0) if self.JK == "sum" else stacked.max(dim=0).values
 
 
+class SourceMoleBERTEncoder(MoleBERTEncoder):
+    chirality_vocab = 3
+
+
 class MoleBERT(BaseMolecularModel):
     """Mole-BERT graph predictor for masked multi-task regression/classification."""
 
-    required_batch_fields = ("edge_index", "molebert_atom_attr", "molebert_bond_attr", "batch")
+    encoder_class = MoleBERTEncoder
+    required_batch_fields = (
+        "edge_index",
+        "molebert_atom_attr",
+        "molebert_bond_attr",
+        "batch",
+    )
 
     def __init__(
         self,
@@ -104,13 +140,15 @@ class MoleBERT(BaseMolecularModel):
         if pooling != "mean":
             raise ValueError("Mole-BERT currently supports mean pooling only")
         self.num_targets = num_targets
-        self.encoder = MoleBERTEncoder(num_layers, hidden_dim, jk, dropout)
+        self.encoder = self.encoder_class(num_layers, hidden_dim, jk, dropout)
         encoder_dim = hidden_dim * (num_layers + 1) if jk == "concat" else hidden_dim
         self.graph_pred_linear = nn.Linear(encoder_dim, num_targets)
         self.initialization = "scratch"
         self.checkpoint_info: dict[str, object] | None = None
         if pretrained_checkpoint:
-            self.checkpoint_info = load_molebert_encoder(self.encoder, Path(pretrained_checkpoint))
+            self.checkpoint_info = load_molebert_encoder(
+                self.encoder, Path(pretrained_checkpoint)
+            )
             self.initialization = "pretrained"
 
     def forward(self, batch: Batch) -> Tensor:
@@ -118,14 +156,23 @@ class MoleBERT(BaseMolecularModel):
         bond_attr = getattr(batch, "molebert_bond_attr", None)
         edge_index = getattr(batch, "edge_index", None)
         graph_batch = getattr(batch, "batch", None)
-        if not all(isinstance(value, Tensor) for value in (atom_attr, bond_attr, edge_index, graph_batch)):
+        if not all(
+            isinstance(value, Tensor)
+            for value in (atom_attr, bond_attr, edge_index, graph_batch)
+        ):
             raise ValueError("batch is missing Mole-BERT tensors")
         assert isinstance(atom_attr, Tensor) and isinstance(bond_attr, Tensor)
         assert isinstance(edge_index, Tensor) and isinstance(graph_batch, Tensor)
-        if graph_batch.shape != (atom_attr.shape[0],) or graph_batch.dtype != torch.long:
+        if (
+            graph_batch.shape != (atom_attr.shape[0],)
+            or graph_batch.dtype != torch.long
+        ):
             raise ValueError("batch.batch must assign every atom")
         num_graphs = validate_batched_molecular_graph(
-            edge_index, graph_batch, num_nodes=atom_attr.shape[0], device=atom_attr.device
+            edge_index,
+            graph_batch,
+            num_nodes=atom_attr.shape[0],
+            device=atom_attr.device,
         )
         node_representation = self.encoder(atom_attr, edge_index, bond_attr)
         pooled = global_mean_pool(node_representation, graph_batch, size=num_graphs)

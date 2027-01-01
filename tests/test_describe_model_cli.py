@@ -20,18 +20,36 @@ def test_benchmark_family_dry_run_does_not_train(tmp_path, capsys, monkeypatch) 
 
     path = tmp_path / "legacy.yaml"
     path.write_text("model: {name: gcn_baseline}\n", encoding="utf-8")
-    monkeypatch.setattr("molgnn.runner.run_benchmark", lambda *a: pytest.fail("dry run trained"))
-    assert main(["benchmark", "--config", str(path), "--families", "hierarchical", "--dry-run"]) == 0
+    monkeypatch.setattr(
+        "molgnn.runner.run_benchmark", lambda *a: pytest.fail("dry run trained")
+    )
+    assert (
+        main(
+            [
+                "benchmark",
+                "--config",
+                str(path),
+                "--families",
+                "hierarchical",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
     payload = json.loads(capsys.readouterr().out)
     assert payload["families"] == ["hierarchical"]
     assert payload["models"] == ["hignn", "himnet", "fragnet", "himol"]
 
 
-def test_benchmark_routes_family_config_and_prunes_only_cli_inactive_overrides(tmp_path, capsys, monkeypatch) -> None:
+def test_benchmark_routes_family_config_and_prunes_only_cli_inactive_overrides(
+    tmp_path, capsys, monkeypatch
+) -> None:
     from molgnn.runner import BenchmarkResult
 
     path = tmp_path / "legacy.yaml"
-    path.write_text("model: {name: gcn_baseline, parameters: {hidden_dim: 8}}\n", encoding="utf-8")
+    path.write_text(
+        "model: {name: gcn_baseline, parameters: {hidden_dim: 8}}\n", encoding="utf-8"
+    )
     captured = []
 
     def fake_run(config):
@@ -51,18 +69,25 @@ def test_invalid_family_cli_reports_error(capsys, tmp_path) -> None:
     assert "unknown model family" in capsys.readouterr().err
     path = tmp_path / "config.yaml"
     path.write_text("{}", encoding="utf-8")
-    assert main(["benchmark", "--config", str(path), "--families", "typo", "--dry-run"]) == 2
+    assert (
+        main(["benchmark", "--config", str(path), "--families", "typo", "--dry-run"])
+        == 2
+    )
     assert "unknown model family" in capsys.readouterr().err
 
 
-def test_smoke_family_selector_routes_only_selected_models(tmp_path, capsys, monkeypatch) -> None:
+def test_smoke_family_selector_routes_only_selected_models(
+    tmp_path, capsys, monkeypatch
+) -> None:
     from types import SimpleNamespace
 
     captured = []
 
     def fake_smoke(*args, **kwargs):
         captured.append(kwargs["model_names"])
-        return SimpleNamespace(passed=48, failed=0, report_path=tmp_path, summary_path=tmp_path)
+        return SimpleNamespace(
+            passed=48, failed=0, report_path=tmp_path, summary_path=tmp_path
+        )
 
     monkeypatch.setattr("molgnn.moleculenet_smoke.run_moleculenet_smoke", fake_smoke)
     assert main(["moleculenet-smoke", "--families", "hierarchical"]) == 0
@@ -123,6 +148,7 @@ def test_describe_model_json_exposes_only_the_runtime_contract(capsys) -> None:
         "benchmark_enabled",
         "benchmark_order",
         "taxonomy",
+        "method",
     }
 
 

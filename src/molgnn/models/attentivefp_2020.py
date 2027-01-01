@@ -1,4 +1,4 @@
-"""AttentiveFP 2020 over the canonical sparse PyG graph contract."""
+"""AttentiveFP with canonical and source-native sparse graph profiles."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from torch_geometric.data import Batch
 from torch_geometric.nn import global_add_pool
 from torch_geometric.utils import scatter, softmax
 
-from .base import BaseMolecularModel
+from .base import BaseMolecularModel, ModelTrainingOutput
 from .contracts import validate_batched_molecular_graph
 
 
@@ -26,12 +26,10 @@ class AttentiveFPTrace:
 
 
 class AttentiveFP(BaseMolecularModel):
-    """AttentiveFP adapted to canonical ``x/edge_index/edge_attr/batch`` data.
+    """Source recurrent attention with explicit feature and prediction profiles.
 
-    The atom attention and recurrent molecular readout follow the training
-    implementation in the original source. Features, sparse batching, the
-    binary head, and the shared training lifecycle are intentionally adapted
-    to this project; this is not a paper-score reproduction.
+    The binary_two_logit head retains both source class parameters per task;
+    their log-odds difference supplies the shared evaluator's binary interface.
     """
 
     required_batch_fields = ("x", "edge_index", "edge_attr", "batch")
@@ -45,8 +43,19 @@ class AttentiveFP(BaseMolecularModel):
         num_molecule_layers: int = 2,
         num_targets: int = 1,
         dropout: float = 0.2,
+        feature_profile: str = "canonical",
+        head_type: str = "single",
     ) -> None:
         super().__init__()
+        if feature_profile not in {"canonical", "native39"}:
+            raise ValueError("feature_profile must be canonical or native39")
+        self.feature_profile = feature_profile
+        if head_type not in {"single", "binary_two_logit"}:
+            raise ValueError("head_type must be single or binary_two_logit")
+        self.head_type = head_type
+        self.num_targets = num_targets
+        if feature_profile == "native39":
+            atom_dim, bond_dim = 39, 10
         for value, name in (
             (atom_dim, "atom_dim"),
             (bond_dim, "bond_dim"),
@@ -81,26 +90,46 @@ class AttentiveFP(BaseMolecularModel):
         self.molecule_align = nn.Linear(2 * hidden_dim, 1)
         self.molecule_attend = nn.Linear(hidden_dim, hidden_dim)
         self.molecule_gru = nn.GRUCell(hidden_dim, hidden_dim)
-        self.predictor = nn.Linear(hidden_dim, num_targets)
+        self.predictor = nn.Linear(
+            hidden_dim, num_targets * (2 if head_type == "binary_two_logit" else 1)
+        )
 
     def forward(self, batch: Batch) -> Tensor:
         """Return raw regression predictions or classification logits."""
 
         prediction, _ = self._forward_impl(batch, collect_trace=False)
-        return prediction
+        return self._prediction(prediction)
+
+    def forward_training(self, batch: Batch) -> ModelTrainingOutput:
+        raw, _ = self._forward_impl(batch, collect_trace=False)
+        components = (
+            {"class_logits": raw.reshape(-1, self.num_targets, 2)}
+            if self.head_type == "binary_two_logit"
+            else {}
+        )
+        return ModelTrainingOutput(self._prediction(raw), components=components)
+
+    def _prediction(self, raw: Tensor) -> Tensor:
+        if self.head_type == "single":
+            return raw
+        logits = raw.reshape(-1, self.num_targets, 2)
+        return logits[..., 1] - logits[..., 0]
 
     def forward_with_trace(self, batch: Batch) -> tuple[Tensor, AttentiveFPTrace]:
         """Return predictions plus per-step atom and molecule attention."""
 
         prediction, trace = self._forward_impl(batch, collect_trace=True)
         assert trace is not None
-        return prediction, trace
+        return self._prediction(prediction), trace
 
     def _forward_impl(
         self, batch: Batch, *, collect_trace: bool
     ) -> tuple[Tensor, AttentiveFPTrace | None]:
         x, edge_index, edge_attr, graph_batch = _batch_tensors(
-            batch, self.atom_dim, self.bond_dim
+            batch,
+            self.atom_dim,
+            self.bond_dim,
+            native=self.feature_profile == "native39",
         )
         num_nodes = x.shape[0]
         num_graphs = int(graph_batch.max().item()) + 1
@@ -164,11 +193,15 @@ class AttentiveFP(BaseMolecularModel):
 
 
 def _batch_tensors(
-    batch: Batch, atom_dim: int, bond_dim: int
+    batch: Batch, atom_dim: int, bond_dim: int, *, native: bool = False
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    values = tuple(
-        getattr(batch, name, None) for name in ("x", "edge_index", "edge_attr", "batch")
+    names = (
+        "attentivefp_x" if native else "x",
+        "edge_index",
+        "attentivefp_edge_attr" if native else "edge_attr",
+        "batch",
     )
+    values = tuple(getattr(batch, name, None) for name in names)
     if not all(isinstance(value, Tensor) for value in values):
         raise ValueError(
             "batch must provide x, edge_index, edge_attr, and batch tensors"

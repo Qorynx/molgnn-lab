@@ -69,7 +69,9 @@ class GINConv(MessagePassing):
 
     def forward(self, x: Tensor, edge_index: Tensor, edge_attr: Tensor) -> Tensor:
         looped_edge_index, _ = add_self_loops(edge_index, num_nodes=x.size(0))
-        self_loop_attr = torch.zeros(x.size(0), 2, device=edge_attr.device).to(edge_attr.dtype)
+        self_loop_attr = torch.zeros(x.size(0), 2, device=edge_attr.device).to(
+            edge_attr.dtype
+        )
         self_loop_attr[:, 0] = SELF_LOOP_BOND_TYPE
         full_attr = torch.cat((edge_attr, self_loop_attr), dim=0)
         edge_embeddings = self.edge_embedding1(full_attr[:, 0])
@@ -114,7 +116,9 @@ class MolecularGNN(nn.Module):
             [nn.BatchNorm1d(emb_dim) for _ in range(num_layer)]
         )
 
-    def forward(self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor) -> Tensor:
+    def forward(
+        self, atom_attr: Tensor, edge_index: Tensor, bond_attr: Tensor
+    ) -> Tensor:
         x = self.x_embedding1(atom_attr[:, 0]) + self.x_embedding2(atom_attr[:, 1])
 
         h_list = [x]

@@ -94,28 +94,41 @@ def _validate_canonical_graph(
         or edge_attr.device != x.device
         or not torch.isfinite(edge_attr).all()
     ):
-        raise TransformError(f"sample {sample} must provide canonical float32 edge_attr")
+        raise TransformError(
+            f"sample {sample} must provide canonical float32 edge_attr"
+        )
     if edge_index.shape[1]:
         if edge_index.min() < 0 or edge_index.max() >= x.shape[0]:
             raise TransformError(f"sample {sample} edge_index contains an invalid node")
         if bool((edge_index[0] == edge_index[1]).any()):
-            raise TransformError(f"sample {sample} edge_index must not contain self-loops")
+            raise TransformError(
+                f"sample {sample} edge_index must not contain self-loops"
+            )
         pairs = edge_index[0] * x.shape[0] + edge_index[1]
         if torch.unique(pairs).numel() != edge_index.shape[1]:
-            raise TransformError(f"sample {sample} edge_index must not contain duplicate edges")
+            raise TransformError(
+                f"sample {sample} edge_index must not contain duplicate edges"
+            )
         reverse_pairs = edge_index[1] * x.shape[0] + edge_index[0]
         sorted_pairs, permutation = torch.sort(pairs)
         reverse_positions = torch.searchsorted(sorted_pairs, reverse_pairs)
         if not bool(
             (
                 (reverse_positions < sorted_pairs.numel())
-                & (sorted_pairs[reverse_positions.clamp_max(sorted_pairs.numel() - 1)] == reverse_pairs)
+                & (
+                    sorted_pairs[reverse_positions.clamp_max(sorted_pairs.numel() - 1)]
+                    == reverse_pairs
+                )
             ).all()
         ):
-            raise TransformError(f"sample {sample} edge_index must contain reciprocal edges")
+            raise TransformError(
+                f"sample {sample} edge_index must contain reciprocal edges"
+            )
         reverse_edges = permutation[reverse_positions]
         if not torch.equal(edge_attr, edge_attr[reverse_edges]):
-            raise TransformError(f"sample {sample} reciprocal edges must have matching edge_attr")
+            raise TransformError(
+                f"sample {sample} reciprocal edges must have matching edge_attr"
+            )
 
 
 def _categorical_atom_features(x: Tensor, sample: int | str) -> Tensor:
@@ -125,13 +138,17 @@ def _categorical_atom_features(x: Tensor, sample: int | str) -> Tensor:
         block = x[:, offset : offset + width]
         if width == 1:
             if not bool(((block == 0) | (block == 1)).all()):
-                raise TransformError(f"sample {sample} binary atom features must be 0/1")
+                raise TransformError(
+                    f"sample {sample} binary atom features must be 0/1"
+                )
             columns.append(block[:, 0].to(dtype=torch.long))
         else:
             if not bool(((block == 0) | (block == 1)).all()) or not bool(
                 (block.sum(dim=-1) == 1).all()
             ):
-                raise TransformError(f"sample {sample} categorical atom features must be one-hot")
+                raise TransformError(
+                    f"sample {sample} categorical atom features must be one-hot"
+                )
             columns.append(torch.argmax(block, dim=-1).to(dtype=torch.long))
         offset += width
     return torch.stack(columns, dim=-1)
@@ -139,9 +156,11 @@ def _categorical_atom_features(x: Tensor, sample: int | str) -> Tensor:
 
 def _bond_types(edge_attr: Tensor, edge_count: int, sample: int | str) -> Tensor:
     block = edge_attr[:, :BOND_TYPE_COUNT]
-    if block.shape != (edge_count, BOND_TYPE_COUNT) or not bool(
-        ((block == 0) | (block == 1)).all()
-    ) or not bool((block.sum(dim=-1) == 1).all()):
+    if (
+        block.shape != (edge_count, BOND_TYPE_COUNT)
+        or not bool(((block == 0) | (block == 1)).all())
+        or not bool((block.sum(dim=-1) == 1).all())
+    ):
         raise TransformError(f"sample {sample} bond type features must be one-hot")
     return torch.argmax(block, dim=-1).to(dtype=torch.long)
 
@@ -150,7 +169,9 @@ def _shortest_path_records(
     edge_index: Tensor, bond_types: Tensor, node_count: int
 ) -> tuple[list[int | None], list[list[int]], list[int], list[int]]:
     adjacency: list[list[tuple[int, int]]] = [[] for _ in range(node_count)]
-    for (source, target), bond_type in zip(edge_index.t().tolist(), bond_types.tolist(), strict=True):
+    for (source, target), bond_type in zip(
+        edge_index.t().tolist(), bond_types.tolist(), strict=True
+    ):
         adjacency[source].append((target, bond_type))
 
     distances: list[int | None] = []
@@ -206,7 +227,11 @@ def _pair_index(node_count: int, *, device: torch.device) -> Tensor:
     )
 
 
-def _long_tensor(value: list[list[int]] | list[int], empty_shape: tuple[int, ...], device: torch.device) -> Tensor:
+def _long_tensor(
+    value: list[list[int]] | list[int],
+    empty_shape: tuple[int, ...],
+    device: torch.device,
+) -> Tensor:
     if isinstance(value, list) and value and isinstance(value[0], list):
         if value[0]:
             return torch.tensor(value, dtype=torch.long, device=device)

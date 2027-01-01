@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -20,8 +21,10 @@ def _extract_state(payload: object) -> dict[str, Tensor]:
             if isinstance(nested, Mapping):
                 try:
                     return _extract_state(nested)
-                except GraphMVPCheckpointError:
-                    pass
+                except GraphMVPCheckpointError as exc:
+                    logging.getLogger(__name__).warning(
+                        "Skipping invalid checkpoint wrapper %s: %s", key, exc
+                    )
         state = payload
     else:
         raise GraphMVPCheckpointError("checkpoint must contain a state dictionary")
@@ -47,7 +50,9 @@ def load_graphmvp_encoder(encoder: nn.Module, path: str | Path) -> dict[str, obj
     try:
         payload = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     except Exception as exc:
-        raise GraphMVPCheckpointError(f"could not load checkpoint safely: {exc}") from exc
+        raise GraphMVPCheckpointError(
+            f"could not load checkpoint safely: {exc}"
+        ) from exc
     state = _extract_state(payload)
     target = encoder.state_dict()
     adapted = False

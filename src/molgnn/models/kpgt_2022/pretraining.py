@@ -4,18 +4,17 @@ Provenance: ``OFFICIAL CODE`` revision ``47dc1646c70b2138a157de481d24a1ac35d174c
 (``src/data/collator.py``, ``src/trainer/pretrain_trainer.py``,
 ``scripts/train_kpgt.py``). Contract replicated:
 
-- vocabulary of 25,857 unordered line-node token types;
+- 25,856 predicted token classes plus one virtual ID used only for input;
 - 50% of real/isolated line-nodes selected balanced per token type;
-- corruption 80% mask-token / 10% random-token (different type) / rest kept,
-  with feature pre-replacement for replaced tokens;
+- the collator masks floor(0.8 * candidates), replaces floor(0.1 / 0.9 *
+  remaining) with a different type and keeps the rest;
 - 50% fingerprint bits flipped and 50% descriptor values overwritten with
   Uniform(0,1) using the official base rates;
 - predictions cover the full fingerprint/descriptor vectors and every
   selected token; loss ``(token CE + fp BCE-with-logits + md MSE) / 3``;
 - gradient-norm clipping at 5.
 
-The corruption RNG differs from NumPy streams of the original environment
-(framework parity is impossible); sampling *semantics* follow the source.
+Corruption uses a PyTorch generator in place of the original NumPy random stream.
 This module never touches the shared Trainer lifecycle.
 """
 
@@ -27,7 +26,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from .constants import kpgt_vocab_size
+from .constants import kpgt_token_classes
 from .layers import init_params
 from .model import KPGT
 
@@ -41,7 +40,10 @@ def balanced_candidate_probabilities(labels: Tensor) -> Tensor:
 
 
 def _choice_without_replacement(
-    population: int, size: int, weights: Tensor | None, generator: torch.Generator | None
+    population: int,
+    size: int,
+    weights: Tensor | None,
+    generator: torch.Generator | None,
 ) -> Tensor:
     if size <= 0:
         return torch.empty(0, dtype=torch.long)
@@ -82,7 +84,9 @@ def mask_line_nodes(
     candidate_local = _choice_without_replacement(
         num_valid, num_candidates, probabilities, generator
     )
-    permuted = candidate_local[torch.randperm(len(candidate_local), generator=generator)]
+    permuted = candidate_local[
+        torch.randperm(len(candidate_local), generator=generator)
+    ]
     mask_count = int(len(candidate_local) * mask_rate)
     mask_local = permuted[:mask_count]
     remaining_local = _setdiff(candidate_local, mask_local)
@@ -206,7 +210,7 @@ class KPGTPretrainer(nn.Module):
         self.backbone = backbone
         d_g_feats = backbone.d_g_feats
         if n_node_types is None:
-            n_node_types = kpgt_vocab_size()
+            n_node_types = kpgt_token_classes()
         self.n_node_types = int(n_node_types)
         self.node_predictor = nn.Sequential(
             nn.Linear(d_g_feats, d_g_feats),
@@ -240,7 +244,9 @@ class KPGTPretrainer(nn.Module):
         knowledge_fields = dict(fields)
         knowledge_fields["kpgt_fingerprint"] = disturbed_fingerprint
         knowledge_fields["kpgt_descriptor"] = disturbed_descriptor
-        fp_nodes, md_nodes = backbone.project_knowledge(knowledge_fields, node_graph_ids)
+        fp_nodes, md_nodes = backbone.project_knowledge(
+            knowledge_fields, node_graph_ids
+        )
         triplet_h = backbone.embed_triplet_states(fields, fp_nodes, md_nodes)
         masked = mask == 1
         if bool(masked.any()):
@@ -271,7 +277,10 @@ def compute_pretraining_losses(
 ) -> dict[str, Tensor]:
     """Official three-objective loss averaged into one scalar."""
 
-    sl_loss = F.cross_entropy(sl_predictions, sl_labels, reduction="mean")
+    # A single eligible line node yields no candidates under the source floor rule.
+    sl_loss = F.cross_entropy(sl_predictions, sl_labels, reduction="sum") / max(
+        1, sl_labels.numel()
+    )
     fp_loss = F.binary_cross_entropy_with_logits(
         fp_predictions, fingerprint, weight=fp_pos_weight, reduction="mean"
     )
@@ -334,7 +343,7 @@ def train_pretraining_epoch(
     totals = {"loss": 0.0, "sl_loss": 0.0, "fp_loss": 0.0, "md_loss": 0.0}
     count = 0
     target_device = torch.device(device)
-    for batch_index, batch in enumerate(batches):
+    for batch in batches:
         corrupted = corrupt_pretraining_batch(batch, generator=generator)
         corrupted_features = {
             "kpgt_begin_end": corrupted["begin_end"],
@@ -411,7 +420,13 @@ def resume_pretraining_checkpoint(
     payload = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(payload, dict) or "model" not in payload:
         raise ValueError(f"not a KPGT pretraining checkpoint: {path}")
-    pretrainer.load_state_dict(payload["model"])
+    weights = payload["model"]
+    classifier = weights["node_predictor.2.weight"]
+    if classifier.shape[0] != pretrainer.n_node_types:
+        raise ValueError(
+            f"Resume this KPGT checkpoint with n_node_types={classifier.shape[0]}"
+        )
+    pretrainer.load_state_dict(weights)
     if optimizer is not None and "optimizer" in payload:
         optimizer.load_state_dict(payload["optimizer"])
     return {"step": int(payload.get("step", 0))}

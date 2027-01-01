@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import torch
@@ -27,6 +28,7 @@ from .layers import (
     BondFloatRBF,
     DownstreamMLP,
     GeoGNNBlock,
+    paddle_linear_init,
 )
 
 
@@ -106,7 +108,9 @@ class GeoGNNEncoder(nn.Module):
             atom_batch,
         )
         node_hidden = self.init_atom_embedding(atom_attr)
-        edge_hidden = self.init_bond_embedding(bond_attr) + self.init_bond_float_rbf(bond_length)
+        edge_hidden = self.init_bond_embedding(bond_attr) + self.init_bond_float_rbf(
+            bond_length
+        )
         edge_batch = atom_batch[atom_bond_edge_index[0]]
         node_hidden_list = [node_hidden]
         edge_hidden_list = [edge_hidden]
@@ -120,7 +124,9 @@ class GeoGNNEncoder(nn.Module):
             )
             # Official source re-embeds raw bond/length features per layer.
             cur_edge_hidden = self.bond_embedding_list[layer_id](bond_attr)
-            cur_edge_hidden = cur_edge_hidden + self.bond_float_rbf_list[layer_id](bond_length)
+            cur_edge_hidden = cur_edge_hidden + self.bond_float_rbf_list[layer_id](
+                bond_length
+            )
             cur_angle_hidden = self.bond_angle_float_rbf_list[layer_id](bond_angle)
             edge_hidden = self.bond_angle_block_list[layer_id](
                 angle_edge_index,
@@ -140,6 +146,16 @@ ChemRLGEMEncoder = GeoGNNEncoder
 
 class ChemRLGEM(BaseMolecularModel):
     """Graph-level ChemRL-GEM predictor with dynamic target width."""
+
+    @staticmethod
+    def resolve_pretrained_checkpoint(parameters: Mapping[str, object]) -> Path | None:
+        variant = parameters.get("pretrained_variant", "none")
+        path = parameters.get("pretrained_checkpoint")
+        if path:
+            return Path(str(path))
+        if variant not in {"classification", "regression", "none"}:
+            raise ValueError("Unknown ChemRL-GEM checkpoint variant")
+        return None if variant == "none" else _default_checkpoint(str(variant))
 
     required_batch_fields = (
         "chemrl_gem_atom_attr",
@@ -166,6 +182,7 @@ class ChemRLGEM(BaseMolecularModel):
         head_dropout: float = 0.2,
         pretrained_variant: str = "none",
         pretrained_checkpoint: str | None = None,
+        paddle_head_init: bool = False,
     ) -> None:
         super().__init__()
         del atom_dim, bond_dim
@@ -173,7 +190,9 @@ class ChemRLGEM(BaseMolecularModel):
         if pooling != "mean":
             raise ValueError("ChemRL-GEM currently supports mean pooling only")
         if pretrained_variant not in {"none", "classification", "regression"}:
-            raise ValueError("pretrained_variant must be none, classification, or regression")
+            raise ValueError(
+                "pretrained_variant must be none, classification, or regression"
+            )
         self.num_targets = num_targets
         self.encoder = GeoGNNEncoder(
             embed_dim=hidden_dim,
@@ -195,17 +214,25 @@ class ChemRLGEM(BaseMolecularModel):
             head_layers,
             float(head_dropout),
         )
+        if paddle_head_init:
+            self.mlp.apply(paddle_linear_init)
         self.initialization = "scratch"
         self.checkpoint_info: dict[str, object] | None = None
         if pretrained_variant != "none" or pretrained_checkpoint:
             from .checkpoint import load_chemrl_gem_encoder
 
-            path = Path(pretrained_checkpoint) if pretrained_checkpoint else _default_checkpoint(pretrained_variant)
+            path = (
+                Path(pretrained_checkpoint)
+                if pretrained_checkpoint
+                else _default_checkpoint(pretrained_variant)
+            )
             self.checkpoint_info = load_chemrl_gem_encoder(self.encoder, path)
             self.initialization = "pretrained"
 
     def forward(self, batch: Batch) -> Tensor:
-        values = tuple(getattr(batch, name, None) for name in self.required_batch_fields)
+        values = tuple(
+            getattr(batch, name, None) for name in self.required_batch_fields
+        )
         if not all(isinstance(value, Tensor) for value in values):
             raise ValueError("batch is missing ChemRL-GEM tensors")
         (
@@ -246,11 +273,24 @@ def _validate_encoder_inputs(
         raise ValueError("ChemRL-GEM bond_attr must have shape [E, 3] and dtype long")
     if bond_length.shape != (bond_attr.shape[0],) or bond_length.dtype != torch.float32:
         raise ValueError("ChemRL-GEM bond_length must have shape [E] and float32 dtype")
-    if bond_angle.shape != (angle_edge_index.shape[1],) or bond_angle.dtype != torch.float32:
+    if (
+        bond_angle.shape != (angle_edge_index.shape[1],)
+        or bond_angle.dtype != torch.float32
+    ):
         raise ValueError("ChemRL-GEM bond_angle must align with angle_edge_index")
     if atom_batch.shape != (atom_attr.shape[0],) or atom_batch.dtype != torch.long:
         raise ValueError("batch.batch must assign every ChemRL-GEM atom")
-    if any(value.device != atom_attr.device for value in (edge_index, bond_attr, bond_length, angle_edge_index, bond_angle, atom_batch)):
+    if any(
+        value.device != atom_attr.device
+        for value in (
+            edge_index,
+            bond_attr,
+            bond_length,
+            angle_edge_index,
+            bond_angle,
+            atom_batch,
+        )
+    ):
         raise ValueError("ChemRL-GEM tensors must share one device")
     validate_batched_molecular_graph(
         edge_index,
@@ -277,15 +317,21 @@ def _validate_encoder_inputs(
         or atom_attr[:, 5].max() >= 7
         or atom_attr[:, 6].max() >= 13
     ):
-        raise ValueError("ChemRL-GEM atom feature index is outside its legacy vocabulary")
+        raise ValueError(
+            "ChemRL-GEM atom feature index is outside its legacy vocabulary"
+        )
     if bond_attr.numel() and (
         bond_attr.min() < 0
         or bond_attr[:, 0].max() >= 12
         or bond_attr[:, 1].max() >= 27
         or bond_attr[:, 2].max() >= 7
     ):
-        raise ValueError("ChemRL-GEM bond feature index is outside its legacy vocabulary")
-    if not bool(torch.isfinite(bond_length).all()) or not bool(torch.isfinite(bond_angle).all()):
+        raise ValueError(
+            "ChemRL-GEM bond feature index is outside its legacy vocabulary"
+        )
+    if not bool(torch.isfinite(bond_length).all()) or not bool(
+        torch.isfinite(bond_angle).all()
+    ):
         raise ValueError("ChemRL-GEM geometry features must be finite")
 
 
@@ -297,7 +343,13 @@ def _positive_int(value: int, name: str) -> None:
 def _default_checkpoint(variant: str) -> Path:
     root = Path(__file__).resolve().parents[4]
     filename = "class.pdparams" if variant == "classification" else "regr.pdparams"
-    return root / "pretrained" / "chemrl_gem_2022" / "pretrain_models-chemrl_gem" / filename
+    return (
+        root
+        / "pretrained"
+        / "chemrl_gem_2022"
+        / "pretrain_models-chemrl_gem"
+        / filename
+    )
 
 
 __all__ = ["ChemRLGEM", "ChemRLGEMEncoder", "GeoGNNEncoder"]

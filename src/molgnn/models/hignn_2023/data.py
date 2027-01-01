@@ -15,7 +15,11 @@ class HiGNNData(Data):
 
     def __inc__(self, key: str, value: Any, *args: Any, **kwargs: Any) -> Any:
         if key == "atom_to_fragment":
-            return int(value.max().item()) + 1 if isinstance(value, Tensor) and value.numel() else 0
+            return (
+                int(value.max().item()) + 1
+                if isinstance(value, Tensor) and value.numel()
+                else 0
+            )
         return super().__inc__(key, value, *args, **kwargs)
 
     def __cat_dim__(self, key: str, value: Any, *args: Any, **kwargs: Any) -> Any:

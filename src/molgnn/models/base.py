@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from torch import Tensor, nn
 from torch_geometric.data import Batch
@@ -11,10 +12,11 @@ from torch_geometric.data import Batch
 
 @dataclass(frozen=True)
 class ModelTrainingOutput:
-    """Primary prediction plus optional architecture-owned auxiliary heads."""
+    """Evaluation prediction, auxiliary heads and method-owned loss inputs."""
 
     prediction: Tensor
     auxiliary_predictions: tuple[Tensor, ...] = ()
+    components: Mapping[str, Tensor] = field(default_factory=dict)
 
 
 class BaseMolecularModel(nn.Module, ABC):

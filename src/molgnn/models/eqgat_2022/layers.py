@@ -78,7 +78,9 @@ class BesselExpansion(nn.Module):
             raise ValueError("distances must have shape [E]")
         angles = distances.unsqueeze(-1) / self.cutoff * self.frequency
         numerator = torch.sin(angles)
-        denominator = torch.where(distances == 0.0, torch.ones_like(distances), distances)
+        denominator = torch.where(
+            distances == 0.0, torch.ones_like(distances), distances
+        )
         return numerator / denominator.unsqueeze(-1) * math.sqrt(2.0 / self.cutoff)
 
 
@@ -152,7 +154,9 @@ class GatedEquivariantBlock(nn.Module):
         if not self.vector_out:
             return scalar_output, vector_out
 
-        gate, scalar_output = scalar_output.split((self.vector_out, self.scalar_out), dim=-1)
+        gate, scalar_output = scalar_output.split(
+            (self.vector_out, self.scalar_out), dim=-1
+        )
         vector_out = gate.unsqueeze(1) * vector_out
         if self.vector_output_projection is not None:
             vector_out = self.vector_output_projection(vector_out)

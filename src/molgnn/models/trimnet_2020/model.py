@@ -58,7 +58,10 @@ class TrimNet2020(BaseMolecularModel):
             ]
         )
         self.readout = Set2Set(hidden_dim, processing_steps=3)
-        self.predictor = nn.Sequential(
+        self.predictor = self._predictor(hidden_dim, num_targets)
+
+    def _predictor(self, hidden_dim: int, num_targets: int) -> nn.Module:
+        return nn.Sequential(
             nn.Linear(2 * hidden_dim, 512),
             nn.LayerNorm(512),
             nn.ReLU(inplace=True),

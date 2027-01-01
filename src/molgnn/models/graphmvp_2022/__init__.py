@@ -10,8 +10,10 @@ from .pretraining import (
     symmetric_ebm_nce,
     symmetric_infonce,
 )
+from .source_pretraining import Eq7Pretrainer, cyclic_ebm_nce, eq7_subgraph_pair
 
 __all__ = [
+    "Eq7Pretrainer",
     "GraphMVP",
     "GraphMVPCheckpointError",
     "GraphMVPEncoder",
@@ -19,6 +21,8 @@ __all__ = [
     "GraphMVPPretrainingLoss",
     "GraphMVPSchNetEncoder",
     "VariationalRepresentationReconstruction",
+    "cyclic_ebm_nce",
+    "eq7_subgraph_pair",
     "load_graphmvp_encoder",
     "paired_connected_subgraph",
     "symmetric_ebm_nce",

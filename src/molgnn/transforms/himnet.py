@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 import torch
-from rdkit import DataStructs, RDConfig
+from rdkit import Chem, DataStructs, RDConfig
 from rdkit.Chem import ChemicalFeatures, MACCSkeys, rdFingerprintGenerator
 from torch import Tensor
 
@@ -22,11 +23,7 @@ MORGAN_BITS_DIM = 2048
 MORGAN_COUNTS_DIM = 2048
 PHARMACOPHORE_DIM = 27
 HIMNET_FINGERPRINT_DIM = (
-    ATOM_PAIR_DIM
-    + MACCS_DIM
-    + MORGAN_BITS_DIM
-    + MORGAN_COUNTS_DIM
-    + PHARMACOPHORE_DIM
+    ATOM_PAIR_DIM + MACCS_DIM + MORGAN_BITS_DIM + MORGAN_COUNTS_DIM + PHARMACOPHORE_DIM
 )
 
 _ATOM_PAIR_GENERATOR = rdFingerprintGenerator.GetAtomPairGenerator(fpSize=ATOM_PAIR_DIM)
@@ -78,7 +75,9 @@ def add_himnet_inputs(data: MolecularData) -> HimNetData:
         hierarchy_x.shape[0], dtype=torch.long, device=hierarchy_x.device
     )
     transformed.himnet_node_type = hierarchy_node_type
-    transformed.himnet_fp = _fingerprint_tensor(partition, device=hierarchy_x.device)
+    transformed.himnet_fp = himnet_fingerprints(
+        partition.mol, device=hierarchy_x.device
+    )
     return transformed
 
 
@@ -95,7 +94,9 @@ def _hierarchy_tensors(
     atom_to_fragment = partition.atom_to_fragment.to(device=x.device)
     # The upstream fallback uses direct atom--global links when no BRICS cut
     # exists.  Retaining that behavior prevents a whole-molecule pseudo-motif.
-    motif_count = int(atom_to_fragment.max().item()) + 1 if partition.boundary_bonds else 0
+    motif_count = (
+        int(atom_to_fragment.max().item()) + 1 if partition.boundary_bonds else 0
+    )
     if motif_count:
         motif_x = x.new_zeros((motif_count, x.shape[1]))
         motif_x.index_add_(0, atom_to_fragment, x)
@@ -113,11 +114,12 @@ def _hierarchy_tensors(
 
     canonical_edges = [tuple(edge) for edge in edge_index.detach().cpu().t().tolist()]
     edge_features = {
-        edge: edge_attr[position]
-        for position, edge in enumerate(canonical_edges)
+        edge: edge_attr[position] for position, edge in enumerate(canonical_edges)
     }
     pairs: list[tuple[int, int]] = list(canonical_edges)
-    features: list[Tensor] = [edge_attr[position] for position in range(edge_attr.shape[0])]
+    features: list[Tensor] = [
+        edge_attr[position] for position in range(edge_attr.shape[0])
+    ]
     zero_relation = edge_attr.new_zeros((bond_dim,))
     global_index = atom_count + motif_count
 
@@ -126,9 +128,13 @@ def _hierarchy_tensors(
             motif_a = atom_count + int(atom_to_fragment[atom_a].item())
             motif_b = atom_count + int(atom_to_fragment[atom_b].item())
             if motif_a == motif_b:
-                raise TransformError("BRICS boundary atoms must belong to different motifs")
+                raise TransformError(
+                    "BRICS boundary atoms must belong to different motifs"
+                )
             pairs.extend(((motif_a, motif_b), (motif_b, motif_a)))
-            features.extend((edge_features[(atom_a, atom_b)], edge_features[(atom_b, atom_a)]))
+            features.extend(
+                (edge_features[(atom_a, atom_b)], edge_features[(atom_b, atom_a)])
+            )
         for atom_index in range(atom_count):
             motif_index = atom_count + int(atom_to_fragment[atom_index].item())
             pairs.extend(((atom_index, motif_index), (motif_index, atom_index)))
@@ -141,11 +147,15 @@ def _hierarchy_tensors(
             pairs.extend(((atom_index, global_index), (global_index, atom_index)))
             features.extend((zero_relation, zero_relation))
 
-    hierarchy_edge_index = torch.tensor(
-        pairs,
-        dtype=torch.long,
-        device=edge_index.device,
-    ).t().contiguous()
+    hierarchy_edge_index = (
+        torch.tensor(
+            pairs,
+            dtype=torch.long,
+            device=edge_index.device,
+        )
+        .t()
+        .contiguous()
+    )
     hierarchy_edge_attr = torch.stack(features, dim=0).to(device=edge_attr.device)
     return hierarchy_x, hierarchy_edge_index, hierarchy_edge_attr, hierarchy_node_type
 
@@ -169,35 +179,41 @@ def _reverse_edge_index(edge_index: Tensor) -> Tensor:
     return torch.tensor(reverse, dtype=torch.long, device=edge_index.device)
 
 
-def _fingerprint_tensor(partition: _BRICSPartition, *, device: torch.device) -> Tensor:
+def himnet_fingerprints(mol: Chem.Mol, *, device: torch.device) -> Tensor:
     """Return the five fixed-width source-style fingerprint views as float32."""
 
     try:
         atom_pairs = _as_numpy(
-            _ATOM_PAIR_GENERATOR.GetCountFingerprint(partition.mol), ATOM_PAIR_DIM
+            _ATOM_PAIR_GENERATOR.GetCountFingerprint(mol), ATOM_PAIR_DIM
         )
-        maccs = _as_numpy(MACCSkeys.GenMACCSKeys(partition.mol), MACCS_DIM)
-        morgan_bits = _as_numpy(
-            _MORGAN_GENERATOR.GetFingerprint(partition.mol), MORGAN_BITS_DIM
-        )
+        maccs = _as_numpy(MACCSkeys.GenMACCSKeys(mol), MACCS_DIM)
+        morgan_bits = _as_numpy(_MORGAN_GENERATOR.GetFingerprint(mol), MORGAN_BITS_DIM)
         morgan_counts = _as_numpy(
-            _MORGAN_GENERATOR.GetCountFingerprint(partition.mol), MORGAN_COUNTS_DIM
+            _MORGAN_GENERATOR.GetCountFingerprint(mol), MORGAN_COUNTS_DIM
         )
-        feature_types = {feature.GetType() for feature in _FEATURE_FACTORY.GetFeaturesForMol(partition.mol)}
+        feature_types = {
+            feature.GetType() for feature in _FEATURE_FACTORY.GetFeaturesForMol(mol)
+        }
         pharmacophore = np.asarray(
-            [float(feature_type in feature_types) for feature_type in _PHARMACOPHORE_TYPES],
+            [
+                float(feature_type in feature_types)
+                for feature_type in _PHARMACOPHORE_TYPES
+            ],
             dtype=np.float32,
         )
         values = np.concatenate(
             (atom_pairs, maccs, morgan_bits, morgan_counts, pharmacophore), axis=0
         )
     except Exception:
+        logging.getLogger(__name__).exception("HimNet source fingerprint fallback used")
         # This is the source implementation's defensive all-zero fallback for
         # an otherwise valid molecule whose optional fingerprint calculation
         # fails in a particular RDKit build.
         values = np.zeros(HIMNET_FINGERPRINT_DIM, dtype=np.float32)
     if values.shape != (HIMNET_FINGERPRINT_DIM,):
-        raise TransformError("HimNet fingerprint generator returned an unexpected width")
+        raise TransformError(
+            "HimNet fingerprint generator returned an unexpected width"
+        )
     return torch.from_numpy(values).to(device=device, dtype=torch.float32).unsqueeze(0)
 
 

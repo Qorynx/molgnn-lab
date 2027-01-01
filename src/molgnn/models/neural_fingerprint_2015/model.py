@@ -22,6 +22,12 @@ class NeuralFingerprint(BaseMolecularModel):
     (depth + 1) softmax fingerprint contributions pooled across atoms.
     """
 
+    allow_overflow = True
+
+    @staticmethod
+    def depends_on_batch(parameters) -> bool:
+        return parameters.get("normalization", "legacy") == "legacy"
+
     required_batch_fields = (
         "neural_fp_x",
         "edge_index",
@@ -74,6 +80,7 @@ class NeuralFingerprint(BaseMolecularModel):
                     bond_dim=in_bond_dim,
                     activation=activation,
                     normalization=normalization,
+                    allow_overflow=self.allow_overflow,
                 )
                 for layer in range(depth)
             ]
@@ -107,16 +114,13 @@ class NeuralFingerprint(BaseMolecularModel):
             self._init_weights(init_scale)
 
     def _init_weights(self, std: float) -> None:
-        for p in self.parameters():
-            if p.dim() > 1:
-                nn.init.normal_(p, mean=0.0, std=std)
-            else:
-                nn.init.normal_(p, mean=0.0, std=std)
+        for parameter in self.parameters():
+            nn.init.normal_(parameter, mean=0.0, std=std)
 
     def fingerprint(self, batch: Batch) -> Tensor:
         """Compute the pooled radius 0..depth learned fingerprint vector [B, fp_dim]."""
-        x, edge_index, edge_attr, graph_batch, num_graphs = self._validate_and_get_batch(
-            batch
+        x, edge_index, edge_attr, graph_batch, num_graphs = (
+            self._validate_and_get_batch(batch)
         )
         all_fps: list[Tensor] = []
 
@@ -154,9 +158,7 @@ class NeuralFingerprint(BaseMolecularModel):
         graph_batch = getattr(batch, "batch", None)
 
         if not isinstance(x, Tensor) or not isinstance(edge_index, Tensor):
-            raise ValueError(
-                "batch must provide neural_fp_x and edge_index tensors"
-            )
+            raise ValueError("batch must provide neural_fp_x and edge_index tensors")
         if not isinstance(edge_attr, Tensor):
             raise ValueError("batch must provide neural_fp_edge_attr tensor")
         if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.in_atom_dim:

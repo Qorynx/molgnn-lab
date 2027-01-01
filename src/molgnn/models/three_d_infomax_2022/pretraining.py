@@ -22,7 +22,7 @@ from torch import Tensor, nn
 from torch_geometric.data import Batch
 
 from .layers import PNAGNN
-from .model import ThreeDInfomax
+from .model import ThreeDInfomax, _graph_segment_statistics
 from .net3d import Net3D
 from .objectives import multi_positive_infomax_loss
 
@@ -51,10 +51,7 @@ def _complete_directed_edges(num_nodes: int, offset: int) -> Tensor:
     arange = torch.arange(num_nodes)
     sources = torch.repeat_interleave(arange, num_nodes - 1)
     destinations = torch.cat(
-        [
-            torch.cat([arange[:index], arange[index + 1 :]])
-            for index in range(num_nodes)
-        ]
+        [torch.cat([arange[:index], arange[index + 1 :]]) for index in range(num_nodes)]
     )
     return torch.stack((sources + offset, destinations + offset), dim=0)
 
@@ -89,14 +86,23 @@ def build_paired_conformer_batch(
     owners: list[int] = []
     node_batch_blocks: list[Tensor] = []
     atom_offset = 0
-    for molecule_index, (sample, conformers) in enumerate(zip(samples, conformer_sets, strict=True)):
+    for molecule_index, (sample, conformers) in enumerate(
+        zip(samples, conformer_sets, strict=True)
+    ):
         atom_count = int(sample.x.shape[0])
-        if conformers.ndim != 3 or conformers.shape[1] != atom_count:
+        if (
+            conformers.ndim != 3
+            or conformers.shape[1:] != (atom_count, 3)
+            or len(conformers) < 1
+            or not torch.is_floating_point(conformers)
+        ):
             raise ValueError(
                 f"molecule {molecule_index}: conformers must have shape [K, {atom_count}, 3]"
             )
         if not torch.isfinite(conformers).all():
-            raise ValueError(f"molecule {molecule_index}: conformer coordinates must be finite")
+            raise ValueError(
+                f"molecule {molecule_index}: conformer coordinates must be finite"
+            )
 
         atomic_reference = sample.three_d_infomax_atom_attr[:, 0]
         expected_atomic = _atomic_from_canonical(sample)
@@ -105,7 +111,6 @@ def build_paired_conformer_batch(
                 f"molecule {molecule_index}: categorical atoms disagree with the canonical graph"
             )
 
-        selected: list[Tensor] = []
         for conformer_index in range(num_conformers):
             source = (
                 conformers[conformer_index]
@@ -118,16 +123,21 @@ def build_paired_conformer_batch(
                 and conformer_index > 0
                 and bool(torch.equal(source, conformers[0]))
             ):
-                chosen = chosen + torch.randn(
-                    chosen.shape,
-                    generator=generator,
-                    dtype=chosen.dtype,
-                    device=chosen.device,
-                ) * 0.05
-            selected.append(chosen)
+                chosen = (
+                    chosen
+                    + torch.randn(
+                        chosen.shape,
+                        generator=generator,
+                        dtype=chosen.dtype,
+                        device=chosen.device,
+                    )
+                    * 0.05
+                )
             positions_blocks.append(chosen)
             edge_blocks.append(_complete_directed_edges(atom_count, atom_offset))
-            node_batch_blocks.append(torch.full((atom_count,), len(owners), dtype=torch.long))
+            node_batch_blocks.append(
+                torch.full((atom_count,), len(owners), dtype=torch.long)
+            )
             owners.append(molecule_index)
             atom_offset += atom_count
 
@@ -185,7 +195,9 @@ class PNA2D(nn.Module):
 
         self.output = MLP(
             in_dim=hidden_dim * len(self.readout_aggregators),
-            hidden_size=hidden_dim if readout_hidden_dim is None else int(readout_hidden_dim),  # type: ignore[arg-type]
+            hidden_size=hidden_dim
+            if readout_hidden_dim is None
+            else int(readout_hidden_dim),  # type: ignore[arg-type]
             out_dim=int(pretrain_target_dim),
             mid_batch_norm=readout_batchnorm,
             layers=readout_layers,
@@ -198,37 +210,9 @@ class PNA2D(nn.Module):
             batch_2d.edge_index,
             batch_2d.three_d_infomax_bond_attr,
         )
-        statistics_total = node_features.new_zeros(
-            (int(batch_2d.batch.max().item()) + 1, node_features.shape[1])
+        stats = _graph_segment_statistics(
+            node_features, batch_2d.batch, batch_2d.num_graphs
         )
-        statistics_total.index_add_(0, batch_2d.batch, node_features)
-        counts = (
-            torch.bincount(batch_2d.batch, minlength=statistics_total.shape[0])
-            .unsqueeze(-1)
-            .to(node_features.dtype)
-        )
-        minimum = node_features.new_full(statistics_total.shape, float("inf"))
-        minimum.scatter_reduce_(
-            0,
-            batch_2d.batch.unsqueeze(-1).expand_as(node_features),
-            node_features,
-            reduce="amin",
-            include_self=True,
-        )
-        maximum = node_features.new_full(statistics_total.shape, float("-inf"))
-        maximum.scatter_reduce_(
-            0,
-            batch_2d.batch.unsqueeze(-1).expand_as(node_features),
-            node_features,
-            reduce="amax",
-            include_self=True,
-        )
-        stats = {
-            "mean": statistics_total / counts.clamp_min(1.0),
-            "min": minimum,
-            "max": maximum,
-            "sum": statistics_total,
-        }
         readout = torch.cat([stats[name] for name in self.readout_aggregators], dim=-1)
         return self.output(readout)
 
@@ -262,7 +246,9 @@ class ThreeDInfomaxPretrainer(nn.Module):
             batch.conformer_node_batch,
             int(batch.conformer_owner.shape[0]),
         )
-        loss = multi_positive_infomax_loss(z2d, z3d, batch.conformer_owner, tau=self.tau)
+        loss = multi_positive_infomax_loss(
+            z2d, z3d, batch.conformer_owner, tau=self.tau
+        )
         return loss, z2d, z3d
 
     @torch.no_grad()
@@ -274,7 +260,10 @@ class ThreeDInfomaxPretrainer(nn.Module):
         ``load_state_dict`` matches strictly.
         """
 
-        return {key: value.detach().cpu().clone() for key, value in self.pna.node_gnn.state_dict().items()}
+        return {
+            key: value.detach().cpu().clone()
+            for key, value in self.pna.node_gnn.state_dict().items()
+        }
 
 
 def train_pretraining_epoch(
@@ -351,4 +340,7 @@ __all__ = [
 def export_downstream_encoder(model: ThreeDInfomax) -> dict[str, Tensor]:
     """Encoder state of a downstream predictor (mirror of the export path)."""
 
-    return {key: value.detach().cpu().clone() for key, value in model.node_gnn.state_dict().items()}
+    return {
+        key: value.detach().cpu().clone()
+        for key, value in model.node_gnn.state_dict().items()
+    }

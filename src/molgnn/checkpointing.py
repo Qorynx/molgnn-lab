@@ -46,6 +46,9 @@ def save_checkpoint_atomic(
     feature_schema_version: str,
     target_scaler_state: Mapping[str, Any] | None = None,
     rng_state: Mapping[str, Any] | None = None,
+    scheduler_state_dict: Mapping[str, Any] | None = None,
+    online_state_dict: Mapping[str, Any] | None = None,
+    calibration: Mapping[str, Any] | None = None,
 ) -> Path:
     """Write a versioned checkpoint through a same-directory atomic replace."""
     checkpoint_path = Path(path).expanduser().resolve()
@@ -53,7 +56,10 @@ def save_checkpoint_atomic(
         raise CheckpointError("checkpoint epoch must be a non-negative integer")
     if not isinstance(monitor_name, str) or not monitor_name.strip():
         raise CheckpointError("checkpoint monitor_name must be non-empty")
-    if not isinstance(feature_schema_version, str) or not feature_schema_version.strip():
+    if (
+        not isinstance(feature_schema_version, str)
+        or not feature_schema_version.strip()
+    ):
         raise CheckpointError("checkpoint feature_schema_version must be non-empty")
     if not torch.isfinite(torch.tensor(float(monitor_value))):
         raise CheckpointError("checkpoint monitor_value must be finite")
@@ -64,11 +70,20 @@ def save_checkpoint_atomic(
         "monitor_value": float(monitor_value),
         "model_state_dict": dict(model_state_dict),
         "optimizer_state_dict": dict(optimizer_state_dict),
+        "scheduler_state_dict": None
+        if scheduler_state_dict is None
+        else dict(scheduler_state_dict),
         "resolved_config": dict(resolved_config),
         "feature_schema_version": feature_schema_version,
-        "target_scaler_state": None if target_scaler_state is None else dict(target_scaler_state),
+        "target_scaler_state": None
+        if target_scaler_state is None
+        else dict(target_scaler_state),
         "rng_state": None if rng_state is None else dict(rng_state),
     }
+    if online_state_dict is not None:
+        payload["online_state_dict"] = dict(online_state_dict)
+    if calibration is not None:
+        payload["calibration"] = dict(calibration)
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
     try:
@@ -95,7 +110,9 @@ def save_checkpoint_atomic(
     ) as exc:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
-        raise CheckpointError(f"failed to save checkpoint '{checkpoint_path}': {exc}") from exc
+        raise CheckpointError(
+            f"failed to save checkpoint '{checkpoint_path}': {exc}"
+        ) from exc
     return checkpoint_path
 
 
@@ -120,7 +137,9 @@ def load_checkpoint(
         TypeError,
         ValueError,
     ) as exc:
-        raise CheckpointError(f"cannot load checkpoint '{checkpoint_path}': {exc}") from exc
+        raise CheckpointError(
+            f"cannot load checkpoint '{checkpoint_path}': {exc}"
+        ) from exc
     validated = _validate_payload(payload)
     if (
         expected_feature_schema_version is not None
@@ -143,15 +162,27 @@ def restore_model(
 ) -> dict[str, Any]:
     """Restore model and optional optimizer state, returning the payload."""
     payload = (
-        load_checkpoint(checkpoint, expected_feature_schema_version=expected_feature_schema_version)
+        load_checkpoint(
+            checkpoint, expected_feature_schema_version=expected_feature_schema_version
+        )
         if isinstance(checkpoint, (str, Path))
         else _validate_payload(checkpoint)
     )
     try:
-        model.load_state_dict(payload["model_state_dict"])
+        state = payload["model_state_dict"]
+        if optimizer is not None:
+            state = payload.get("online_state_dict", state)
+        record = getattr(model, "calibration_record", None)
+        if record is not None:
+            expected = record(state, payload["resolved_config"])
+            if expected != payload.get("calibration"):
+                raise CheckpointError(
+                    "Checkpoint calibration does not match its factors or training split"
+                )
+        model.load_state_dict(state)
         if optimizer is not None:
             optimizer.load_state_dict(payload["optimizer_state_dict"])
-    except (RuntimeError, ValueError, TypeError) as exc:
+    except (RuntimeError, ValueError, TypeError, KeyError) as exc:
         raise CheckpointError(
             f"checkpoint state is incompatible with model/optimizer: {exc}"
         ) from exc
@@ -177,6 +208,10 @@ def _validate_payload(payload: object) -> dict[str, Any]:
         raise CheckpointError("checkpoint feature_schema_version must be a string")
     if not isinstance(payload["model_state_dict"], Mapping):
         raise CheckpointError("checkpoint model_state_dict must be a mapping")
+    if "online_state_dict" in payload and not isinstance(
+        payload["online_state_dict"], Mapping
+    ):
+        raise CheckpointError("checkpoint online_state_dict must be a mapping")
     if not isinstance(payload["optimizer_state_dict"], Mapping):
         raise CheckpointError("checkpoint optimizer_state_dict must be a mapping")
     if not isinstance(payload["resolved_config"], Mapping):
@@ -184,7 +219,9 @@ def _validate_payload(payload: object) -> dict[str, Any]:
     if payload["target_scaler_state"] is not None and not isinstance(
         payload["target_scaler_state"], Mapping
     ):
-        raise CheckpointError("checkpoint target_scaler_state must be a mapping or null")
+        raise CheckpointError(
+            "checkpoint target_scaler_state must be a mapping or null"
+        )
     try:
         monitor_value = float(payload["monitor_value"])
     except (TypeError, ValueError) as exc:

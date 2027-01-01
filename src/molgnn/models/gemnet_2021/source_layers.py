@@ -1,0 +1,214 @@
+"""GemNet-PyTorch block order, input conventions, initialization and variance references."""
+
+import math
+from dataclasses import dataclass
+
+import torch
+from torch import Tensor, nn
+from torch_geometric.utils import scatter
+
+from ..variance_calibration import VarianceScale
+from .layers import BasisDownProjection, EfficientBilinear
+
+
+@dataclass(frozen=True)
+class Widths:
+    atom: int
+    edge: int
+    trip: int
+    quad: int
+    rbf: int
+    cbf: int
+    sbf: int
+    bil_trip: int
+    bil_quad: int
+
+
+@dataclass(frozen=True)
+class PathBasis:
+    radial: Tensor
+    projected: Tensor
+    angular: Tensor
+    reduce: Tensor
+    expand: Tensor
+    circular: Tensor | None = None
+    expand_abd: Tensor | None = None
+
+
+@torch.no_grad()
+def _orthogonal(weight: Tensor) -> None:
+    nn.init.orthogonal_(weight)
+    axes = (0, 1) if weight.ndim == 3 else (1,)
+    fan_in = math.prod(weight.shape[axis] for axis in axes)
+    variance, mean = torch.var_mean(weight, dim=axes, unbiased=True, keepdim=True)
+    weight.copy_((weight - mean) / torch.sqrt(variance + 1e-6) * (1 / fan_in) ** 0.5)
+
+
+class DownProjection(BasisDownProjection):
+    def reset_parameters(self) -> None:
+        _orthogonal(self.weight)
+
+
+class _Bilinear(EfficientBilinear):
+    def reset_parameters(self) -> None:
+        _orthogonal(self.weight)
+
+
+class Projection(nn.Linear):
+    def __init__(self, inputs: int, outputs: int, *, activate: bool = False):
+        super().__init__(inputs, outputs, bias=False)
+        self.activate = activate
+        _orthogonal(self.weight)
+
+    def forward(self, tensor: Tensor) -> Tensor:
+        result = super().forward(tensor)
+        return torch.nn.functional.silu(result) * (1 / 0.6) if self.activate else result
+
+
+class _Residual(nn.Module):
+    def __init__(self, width: int) -> None:
+        super().__init__()
+        self.dense_mlp = nn.Sequential(
+            Projection(width, width, activate=True),
+            Projection(width, width, activate=True),
+        )
+
+    def forward(self, tensor: Tensor) -> Tensor:
+        return (tensor + self.dense_mlp(tensor)) * (1 / math.sqrt(2))
+
+
+class SourceEdge(nn.Module):
+    def __init__(self, atom: int, inputs: int, edge: int):
+        super().__init__()
+        self.dense = Projection(2 * atom + inputs, edge, activate=True)
+
+    def forward(self, atoms: Tensor, values: Tensor, edges: Tensor) -> Tensor:
+        source, target = edges
+        return self.dense(torch.cat((atoms[source], atoms[target], values), -1))
+
+
+class _AtomBlock(nn.Module):
+    def __init__(self, widths: Widths, num_atom: int, name: str):
+        super().__init__()
+        self.dense_rbf = Projection(widths.rbf, widths.edge)
+        self.scale_sum = VarianceScale(name + "_sum")
+        self.layers = nn.Sequential(
+            Projection(widths.edge, widths.atom, activate=True),
+            *(_Residual(widths.atom) for _ in range(num_atom)),
+        )
+
+    def forward(
+        self, atoms: Tensor, messages: Tensor, radial: Tensor, target: Tensor
+    ) -> Tensor:
+        values = messages * self.dense_rbf(radial)
+        pooled = scatter(values, target, dim_size=len(atoms), reduce="sum")
+        return self.layers(self.scale_sum(pooled, messages))
+
+
+class EnergyBlock(_AtomBlock):
+    def __init__(self, widths: Widths, num_atom: int, index: int):
+        super().__init__(widths, num_atom, f"OutBlock_{index}")
+        # The release re-creates this filter after the atom MLP and reinitializes the output a second time.
+        self.dense_rbf = Projection(widths.rbf, widths.edge)
+        self.out_energy = Projection(widths.atom, 1)
+        _orthogonal(self.out_energy.weight)
+
+    def forward(
+        self, atoms: Tensor, messages: Tensor, radial: Tensor, target: Tensor
+    ) -> Tensor:
+        return self.out_energy(super().forward(atoms, messages, radial, target))
+
+
+class _InteractionPath(nn.Module):
+    def __init__(self, widths: Widths, index: int, quadruplet: bool):
+        super().__init__()
+        name = f"QuadInteraction_{index}" if quadruplet else f"TripInteraction_{index}"
+        hidden = widths.quad if quadruplet else widths.trip
+        output = widths.bil_quad if quadruplet else widths.bil_trip
+        self.edge = Projection(widths.edge, widths.edge, activate=True)
+        self.mlp_rbf = Projection(widths.rbf, widths.edge)
+        self.scale_rbf = VarianceScale(name + "_had_rbf")
+        if quadruplet:
+            self.mlp_cbf = Projection(widths.cbf, hidden)
+            self.scale_cbf = VarianceScale(name + "_had_cbf")
+        self.bilinear = _Bilinear(
+            hidden, widths.sbf if quadruplet else widths.cbf, output
+        )
+        self.sum_scale = VarianceScale(
+            name + ("_sum_sbf" if quadruplet else "_sum_cbf")
+        )
+        self.down_projection = Projection(widths.edge, hidden, activate=True)
+        self.up_projection_ca = Projection(output, widths.edge, activate=True)
+        self.up_projection_ac = Projection(output, widths.edge, activate=True)
+
+    def forward(self, messages: Tensor, basis: PathBasis, reverse: Tensor) -> Tensor:
+        features = self.edge(messages)
+        filtered = self.scale_rbf(features * self.mlp_rbf(basis.radial), features)
+        incoming = self.down_projection(filtered)[basis.expand]
+        if basis.circular is not None:
+            # This variance is fitted over all a-b-d triples, before the four-distinct-atoms mask.
+            incoming = self.scale_cbf(incoming * self.mlp_cbf(basis.circular), incoming)
+            incoming = incoming[basis.expand_abd]
+        total = self.bilinear(basis.projected, basis.angular, incoming, basis.reduce)
+        total = self.sum_scale(total, incoming)
+        return (
+            self.up_projection_ca(total) + self.up_projection_ac(total)[reverse]
+        ) * (1 / math.sqrt(2))
+
+
+class SourceInteraction(nn.Module):
+    def __init__(
+        self,
+        widths: Widths,
+        index: int,
+        quadruplets: bool,
+        num_before_skip: int,
+        num_after_skip: int,
+        num_atom: int,
+        num_concat: int,
+    ):
+        super().__init__()
+        self.dense_ca = Projection(widths.edge, widths.edge, activate=True)
+        self.quad_interaction = (
+            _InteractionPath(widths, index, True) if quadruplets else None
+        )
+        self.trip_interaction = _InteractionPath(widths, index, False)
+        self.layers_before_skip = nn.Sequential(
+            *(_Residual(widths.edge) for _ in range(num_before_skip))
+        )
+        self.layers_after_skip = nn.Sequential(
+            *(_Residual(widths.edge) for _ in range(num_after_skip))
+        )
+        self.atom_update = _AtomBlock(widths, num_atom, f"AtomUpdate_{index}")
+        self.concat_layer = SourceEdge(widths.atom, widths.edge, widths.edge)
+        self.residual_m = nn.Sequential(
+            *(_Residual(widths.edge) for _ in range(num_concat))
+        )
+
+    def forward(
+        self,
+        atoms: Tensor,
+        messages: Tensor,
+        edges: Tensor,
+        reverse: Tensor,
+        radial: Tensor,
+        triplets: PathBasis,
+        quadruplets: PathBasis | None,
+    ) -> tuple[Tensor, Tensor]:
+        update = self.dense_ca(messages) + self.trip_interaction(
+            messages, triplets, reverse
+        )
+        if self.quad_interaction is not None:
+            update = (
+                update + self.quad_interaction(messages, quadruplets, reverse)
+            ) * (1 / math.sqrt(3))
+        else:
+            update = update * (1 / math.sqrt(2))
+        messages = self.layers_after_skip(
+            (messages + self.layers_before_skip(update)) * (1 / math.sqrt(2))
+        )
+        atoms = (atoms + self.atom_update(atoms, messages, radial, edges[1])) * (
+            1 / math.sqrt(2)
+        )
+        correction = self.residual_m(self.concat_layer(atoms, messages, edges))
+        return atoms, (messages + correction) * (1 / math.sqrt(2))

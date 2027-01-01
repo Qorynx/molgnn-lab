@@ -43,7 +43,9 @@ class MLP(nn.Module):
         self.dense_layer_list = nn.ModuleList()
         self.in_proj = nn.Linear(d_in_feats, self.d_hidden_feats)
         for _ in range(self.n_dense_layers - 2):
-            self.dense_layer_list.append(nn.Linear(self.d_hidden_feats, self.d_hidden_feats))
+            self.dense_layer_list.append(
+                nn.Linear(self.d_hidden_feats, self.d_hidden_feats)
+            )
         self.out_proj = nn.Linear(self.d_hidden_feats, d_out_feats)
         self.act = activation
 

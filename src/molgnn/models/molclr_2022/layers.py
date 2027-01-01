@@ -120,4 +120,4 @@ class GCNConv(MessagePassing):
         return edge_weight.view(-1, 1) * (x_j + edge_attr)
 
 
-__all__ = ["GINEConv", "GCNConv"]
+__all__ = ["GCNConv", "GINEConv"]

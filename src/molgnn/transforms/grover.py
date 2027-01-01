@@ -67,20 +67,20 @@ def _validate_graph(
         or edge_attr.device != x.device
         or not torch.isfinite(edge_attr).all()
     ):
-        raise TransformError(f"sample {sample} must provide canonical finite float32 edge_attr")
-    if edge_index.shape[1] and (
-        edge_index.min() < 0 or edge_index.max() >= x.shape[0]
-    ):
+        raise TransformError(
+            f"sample {sample} must provide canonical finite float32 edge_attr"
+        )
+    if edge_index.shape[1] and (edge_index.min() < 0 or edge_index.max() >= x.shape[0]):
         raise TransformError(f"sample {sample} edge_index contains an invalid node")
     if edge_index.shape[1] and bool((edge_index[0] == edge_index[1]).any()):
         raise TransformError(f"sample {sample} edge_index must not contain self-loops")
 
 
-def _reverse_bond_map(edge_index: Tensor, edge_attr: Tensor, sample: int | str) -> Tensor:
+def _reverse_bond_map(
+    edge_index: Tensor, edge_attr: Tensor, sample: int | str
+) -> Tensor:
     edge_count = edge_index.shape[1]
-    reverse = torch.full(
-        (edge_count,), -1, dtype=torch.long, device=edge_index.device
-    )
+    reverse = torch.full((edge_count,), -1, dtype=torch.long, device=edge_index.device)
     pair_to_edge: dict[tuple[int, int], int] = {}
     for edge_id, (source, target) in enumerate(edge_index.t().tolist()):
         pair = (source, target)
@@ -90,7 +90,9 @@ def _reverse_bond_map(edge_index: Tensor, edge_attr: Tensor, sample: int | str) 
     for edge_id, (source, target) in enumerate(edge_index.t().tolist()):
         reverse_id = pair_to_edge.get((target, source))
         if reverse_id is None:
-            raise TransformError(f"sample {sample} edge_index must contain reciprocal edges")
+            raise TransformError(
+                f"sample {sample} edge_index must contain reciprocal edges"
+            )
         if not torch.equal(edge_attr[edge_id], edge_attr[reverse_id]):
             raise TransformError(
                 f"sample {sample} reciprocal edges must have matching edge_attr"

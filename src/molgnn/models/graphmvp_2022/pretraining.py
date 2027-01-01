@@ -31,7 +31,9 @@ class GraphMVPPretrainingLoss:
 class VariationalRepresentationReconstruction(nn.Module):
     """One directional VAE-like representation reconstruction head."""
 
-    def __init__(self, emb_dim: int, beta: float = 1.0, detach_target: bool = True) -> None:
+    def __init__(
+        self, emb_dim: int, beta: float = 1.0, detach_target: bool = True
+    ) -> None:
         super().__init__()
         if beta < 0:
             raise ValueError("beta must be non-negative")
@@ -46,11 +48,14 @@ class VariationalRepresentationReconstruction(nn.Module):
             nn.Linear(emb_dim, emb_dim),
         )
 
+    def log_variance(self, source: Tensor) -> Tensor:
+        return self.fc_var(source).clamp(-30.0, 20.0)
+
     def forward(self, source: Tensor, target: Tensor) -> Tensor:
         if self.detach_target:
             target = target.detach()
         mu = self.fc_mu(source)
-        log_var = self.fc_var(source).clamp(-30.0, 20.0)
+        log_var = self.log_variance(source)
         std = torch.exp(0.5 * log_var)
         latent = mu + torch.randn_like(std) * std
         prediction = self.decoder(latent)
@@ -61,7 +66,9 @@ class VariationalRepresentationReconstruction(nn.Module):
         return reconstruction + self.beta * kl
 
 
-def symmetric_infonce(x: Tensor, y: Tensor, *, temperature: float = 0.1, normalize: bool = True) -> tuple[Tensor, Tensor]:
+def symmetric_infonce(
+    x: Tensor, y: Tensor, *, temperature: float = 0.1, normalize: bool = True
+) -> tuple[Tensor, Tensor]:
     if x.shape != y.shape or x.ndim != 2:
         raise ValueError("contrastive views must have the same shape [B, F]")
     if temperature <= 0:
@@ -105,14 +112,17 @@ def symmetric_ebm_nce(
         negative, torch.zeros_like(negative)
     )
     loss = positive_loss + negative_loss
-    accuracy = 0.5 * (
-        (diagonal > 0).float().mean() + (negative < 0).float().mean()
-    )
+    accuracy = 0.5 * ((diagonal > 0).float().mean() + (negative < 0).float().mean())
     return loss, accuracy
 
 
 class GraphMVPPretrainer(nn.Module):
     """Joint 2-D GIN / 3-D SchNet pretrainer for GraphMVP Eq. 7."""
+
+    encoder_class = GraphMVPEncoder
+    schnet_class = GraphMVPSchNetEncoder
+    reconstruction_class = VariationalRepresentationReconstruction
+    ebm_loss = staticmethod(symmetric_ebm_nce)
 
     def __init__(
         self,
@@ -133,13 +143,13 @@ class GraphMVPPretrainer(nn.Module):
         if contrastive not in {"ebm_nce", "infonce"}:
             raise ValueError("contrastive must be ebm_nce or infonce")
         self.feature_profile = feature_profile
-        self.encoder_2d = GraphMVPEncoder(
+        self.encoder_2d = self.encoder_class(
             feature_profile=feature_profile,
             num_layers=num_layers,
             hidden_dim=hidden_dim,
             dropout=dropout,
         )
-        self.encoder_3d = GraphMVPSchNetEncoder(
+        self.encoder_3d = self.schnet_class(
             hidden_dim=hidden_dim,
             num_filters=128,
             num_interactions=6,
@@ -147,8 +157,8 @@ class GraphMVPPretrainer(nn.Module):
             cutoff=cutoff,
             readout="mean",
         )
-        self.reconstruct_2d_to_3d = VariationalRepresentationReconstruction(hidden_dim, beta)
-        self.reconstruct_3d_to_2d = VariationalRepresentationReconstruction(hidden_dim, beta)
+        self.reconstruct_2d_to_3d = self.reconstruction_class(hidden_dim, beta)
+        self.reconstruct_3d_to_2d = self.reconstruction_class(hidden_dim, beta)
         self.alpha_1 = float(alpha_1)
         self.alpha_2 = float(alpha_2)
         self.contrastive = contrastive
@@ -172,8 +182,13 @@ class GraphMVPPretrainer(nn.Module):
                 batch.graphmvp_ogb_bond_attr,
             )
         h2d = global_mean_pool(node_2d, graph_batch)
+        return h2d, self.spatial_representation(batch, graph_batch)
+
+    def spatial_representation(self, batch: Batch, graph_batch: Tensor) -> Tensor:
         atomic_number = getattr(batch, "atomic_number", None)
-        pos = getattr(batch, "pos", getattr(batch, "positions", None))
+        pos = getattr(batch, "pos", None)
+        if pos is None:
+            pos = getattr(batch, "positions", None)
         if not isinstance(atomic_number, Tensor) or not isinstance(pos, Tensor):
             raise TypeError("GraphMVP pretraining requires atomic_number and pos")
         # Project geometry's 1-based nuclear charges to the source's 0-based
@@ -181,8 +196,7 @@ class GraphMVPPretrainer(nn.Module):
         z = atomic_number.to(torch.long)
         if z.numel() and int(z.min()) >= 1:
             z = z - 1
-        h3d = self.encoder_3d(z, pos.to(torch.float32), graph_batch)
-        return h2d, h3d
+        return self.encoder_3d(z, pos.to(torch.float32), graph_batch)
 
     def compute_loss(self, batch: Batch) -> GraphMVPPretrainingLoss:
         h2d, h3d = self.representations(batch)
@@ -191,12 +205,11 @@ class GraphMVPPretrainer(nn.Module):
                 h2d, h3d, temperature=self.temperature, normalize=self.normalize
             )
         else:
-            contrastive, accuracy = symmetric_ebm_nce(
+            contrastive, accuracy = self.ebm_loss(
                 h2d, h3d, temperature=self.temperature, normalize=self.normalize
             )
         generative = 0.5 * (
-            self.reconstruct_2d_to_3d(h2d, h3d)
-            + self.reconstruct_3d_to_2d(h3d, h2d)
+            self.reconstruct_2d_to_3d(h2d, h3d) + self.reconstruct_3d_to_2d(h3d, h2d)
         )
         total = self.alpha_1 * contrastive + self.alpha_2 * generative
         return GraphMVPPretrainingLoss(total, contrastive, generative, accuracy)
@@ -232,22 +245,45 @@ def paired_connected_subgraph(
     while len(selected) < keep_count:
         candidates = [value for value in frontier if value not in selected_set]
         if not candidates:
-            candidates = [value for value in range(node_count) if value not in selected_set]
-        choice = candidates[int(torch.randint(len(candidates), (), generator=generator).item())]
+            candidates = [
+                value for value in range(node_count) if value not in selected_set
+            ]
+        choice = candidates[
+            int(torch.randint(len(candidates), (), generator=generator).item())
+        ]
         selected.append(choice)
         selected_set.add(choice)
         frontier.extend(adjacency[choice])
+    return _induced_pair(data, selected)
+
+
+def _induced_pair(
+    data: MolecularData, selected: list[int]
+) -> tuple[MolecularData, MolecularData]:
+    node_count = data.x.size(0)
+    edge_index = data.edge_index
     subset = torch.tensor(sorted(selected), dtype=torch.long, device=edge_index.device)
     new_edge, _, edge_mask = subgraph(
-        subset, edge_index, relabel_nodes=True, num_nodes=node_count, return_edge_mask=True
+        subset,
+        edge_index,
+        relabel_nodes=True,
+        num_nodes=node_count,
+        return_edge_mask=True,
     )
     views = []
     for _ in range(2):
         view = data.clone()
         view.x = data.x[subset]
+        view.num_nodes = len(selected)
         view.edge_index = new_edge
         view.edge_attr = data.edge_attr[edge_mask]
-        for field in ("graphmvp_simple_atom_attr", "graphmvp_ogb_atom_attr", "atomic_number", "pos"):
+        for field in (
+            "graphmvp_simple_atom_attr",
+            "graphmvp_ogb_atom_attr",
+            "atomic_number",
+            "pos",
+            "positions",
+        ):
             value = getattr(data, field, None)
             if isinstance(value, Tensor) and value.shape[0] == node_count:
                 setattr(view, field, value[subset])

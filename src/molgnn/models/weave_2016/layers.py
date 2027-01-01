@@ -57,6 +57,8 @@ class WeaveModule(nn.Module):
     consecutive modules retain the source architecture's coupled states.
     """
 
+    pair_atoms_first = False
+
     def __init__(
         self,
         atom_in_dim: int,
@@ -122,9 +124,7 @@ class WeaveModule(nn.Module):
         pair_to_atom_messages = _relu(
             self.pair_to_atom_norm(self.pair_to_atom(pair_states))
         )
-        pair_to_atom = atom_states.new_zeros(
-            (atom_states.shape[0], self.hidden_dim)
-        )
+        pair_to_atom = atom_states.new_zeros((atom_states.shape[0], self.hidden_dim))
         if pair_to_atom_messages.shape[0]:
             pair_to_atom.index_add_(0, source, pair_to_atom_messages)
         next_atoms = _relu(
@@ -135,10 +135,13 @@ class WeaveModule(nn.Module):
 
         pair_to_pair = _relu(self.pair_to_pair_norm(self.pair_to_pair(pair_states)))
         atom_to_pair = self._symmetric_atom_to_pair(atom_states, source, target)
+        parts = (
+            (atom_to_pair, pair_to_pair)
+            if self.pair_atoms_first
+            else (pair_to_pair, atom_to_pair)
+        )
         next_pairs = _relu(
-            self.update_pair_norm(
-                self.update_pair(torch.cat((pair_to_pair, atom_to_pair), dim=-1))
-            )
+            self.update_pair_norm(self.update_pair(torch.cat(parts, dim=-1)))
         )
         return next_atoms, next_pairs
 
@@ -153,14 +156,10 @@ class WeaveModule(nn.Module):
         """
 
         ordered = torch.cat((atom_states[source], atom_states[target]), dim=-1)
-        reversed_order = torch.cat(
-            (atom_states[target], atom_states[source]), dim=-1
-        )
+        reversed_order = torch.cat((atom_states[target], atom_states[source]), dim=-1)
         pair_count = ordered.shape[0]
         both_orders = torch.cat((ordered, reversed_order), dim=0)
-        transformed = _relu(
-            self.atom_to_pair_norm(self.atom_to_pair(both_orders))
-        )
+        transformed = _relu(self.atom_to_pair_norm(self.atom_to_pair(both_orders)))
         return transformed[:pair_count] + transformed[pair_count:]
 
 
@@ -172,8 +171,32 @@ class GaussianHistogramReadout(nn.Module):
     applied: its ``output_dim`` is therefore ``input_dim * 11``.
     """
 
-    _MEANS = (-1.645, -1.080, -0.739, -0.468, -0.228, 0.0, 0.228, 0.468, 0.739, 1.080, 1.645)
-    _STDS = (0.283, 0.170, 0.134, 0.118, 0.114, 0.114, 0.114, 0.118, 0.134, 0.170, 0.283)
+    _MEANS = (
+        -1.645,
+        -1.080,
+        -0.739,
+        -0.468,
+        -0.228,
+        0.0,
+        0.228,
+        0.468,
+        0.739,
+        1.080,
+        1.645,
+    )
+    _STDS = (
+        0.283,
+        0.170,
+        0.134,
+        0.118,
+        0.114,
+        0.114,
+        0.114,
+        0.118,
+        0.134,
+        0.170,
+        0.283,
+    )
 
     def __init__(self, input_dim: int, gaussian_bins: int = 11) -> None:
         super().__init__()
@@ -190,9 +213,7 @@ class GaussianHistogramReadout(nn.Module):
     def gaussian_histogram(self, atom_states: Tensor) -> Tensor:
         """Expand ``[N, F]`` atom states to normalized ``[N, F * 11]`` bins."""
 
-        normalized_distance = (
-            atom_states.unsqueeze(-1) - self.means
-        ) / self.stds
+        normalized_distance = (atom_states.unsqueeze(-1) - self.means) / self.stds
         memberships = torch.exp(-0.5 * normalized_distance.square())
         memberships = memberships + 1e-7
         memberships = memberships / memberships.sum(dim=-1, keepdim=True)

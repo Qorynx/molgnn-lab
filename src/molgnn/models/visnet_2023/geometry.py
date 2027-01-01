@@ -62,6 +62,7 @@ class VecLayerNorm(nn.Module):
         self.hidden_channels = hidden_channels
         self.norm_type = norm_type
         self.eps = float(eps)
+        self.release_norm = False
         weight = torch.ones(hidden_channels, dtype=torch.float32)
         if trainable:
             self.weight = nn.Parameter(weight)
@@ -78,23 +79,38 @@ class VecLayerNorm(nn.Module):
             normalized = self._normalize_block(vector)
         elif vector.shape[1] == 8:
             first, second = vector.split((3, 5), dim=1)
-            normalized = torch.cat((self._normalize_block(first), self._normalize_block(second)), dim=1)
+            normalized = torch.cat(
+                (self._normalize_block(first), self._normalize_block(second)), dim=1
+            )
         else:
-            raise ValueError("VecLayerNorm only supports 3 or 8 representation channels")
+            raise ValueError(
+                "VecLayerNorm only supports 3 or 8 representation channels"
+            )
         return normalized * self.weight.to(dtype=vector.dtype).view(1, 1, -1)
 
     def _normalize_block(self, vector: Tensor) -> Tensor:
         if self.norm_type == "none":
             return vector
         distance = torch.linalg.vector_norm(vector, dim=1, keepdim=True)
+        if self.release_norm:
+            if (distance == 0).all():
+                return torch.zeros_like(vector)
+            distance = distance.clamp_min(self.eps)
         if self.norm_type == "rms":
-            scale = torch.sqrt(distance.square().mean(dim=-1, keepdim=True)).clamp_min(self.eps)
+            scale = torch.sqrt(distance.square().mean(dim=-1, keepdim=True)).clamp_min(
+                self.eps
+            )
             return vector / scale
 
         direction = vector / distance.clamp_min(self.eps)
         maximum = distance.max(dim=-1, keepdim=True).values
         minimum = distance.min(dim=-1, keepdim=True).values
-        span = (maximum - minimum).clamp_min(self.eps)
+        span = maximum - minimum
+        span = (
+            torch.where(span == 0, torch.ones_like(span), span)
+            if self.release_norm
+            else span.clamp_min(self.eps)
+        )
         return functional.relu((distance - minimum) / span) * direction
 
 

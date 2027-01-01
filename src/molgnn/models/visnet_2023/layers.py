@@ -50,7 +50,9 @@ def build_activation(name: str) -> nn.Module:
         return factories[name]()
     except KeyError as exc:
         supported = ", ".join(sorted(factories))
-        raise ValueError(f"unsupported activation '{name}'; choose one of {supported}") from exc
+        raise ValueError(
+            f"unsupported activation '{name}'; choose one of {supported}"
+        ) from exc
 
 
 class ShiftedSoftplus(nn.Module):
@@ -90,7 +92,9 @@ class NeighborEmbedding(nn.Module):
             target = target[non_self]
             distances = distances[non_self]
             radial = radial[non_self]
-            filter_weight = self.distance_projection(radial) * self.cutoff(distances).unsqueeze(-1)
+            filter_weight = self.distance_projection(radial) * self.cutoff(
+                distances
+            ).unsqueeze(-1)
             neighbor_messages = self.embedding(atomic_number)[source] * filter_weight
             neighbor_sum = scatter(
                 neighbor_messages,
@@ -162,8 +166,12 @@ class ViSMP(nn.Module):
             self.target_vector_projection = None
         else:
             self.edge_projection = Dense(hidden_channels, hidden_channels)
-            self.source_vector_projection = Dense(hidden_channels, hidden_channels, bias=False)
-            self.target_vector_projection = Dense(hidden_channels, hidden_channels, bias=False)
+            self.source_vector_projection = Dense(
+                hidden_channels, hidden_channels, bias=False
+            )
+            self.target_vector_projection = Dense(
+                hidden_channels, hidden_channels, bias=False
+            )
 
     def forward(
         self,
@@ -178,9 +186,15 @@ class ViSMP(nn.Module):
         normalized_vector = self.vec_layernorm(vector)
         q = self.q_projection(normalized_scalar).view(-1, self.num_heads, self.head_dim)
         k = self.k_projection(normalized_scalar).view(-1, self.num_heads, self.head_dim)
-        value = self.v_projection(normalized_scalar).view(-1, self.num_heads, self.head_dim)
-        dk = self.activation(self.dk_projection(edge_attr)).view(-1, self.num_heads, self.head_dim)
-        dv = self.activation(self.dv_projection(edge_attr)).view(-1, self.num_heads, self.head_dim)
+        value = self.v_projection(normalized_scalar).view(
+            -1, self.num_heads, self.head_dim
+        )
+        dk = self.activation(self.dk_projection(edge_attr)).view(
+            -1, self.num_heads, self.head_dim
+        )
+        dv = self.activation(self.dv_projection(edge_attr)).view(
+            -1, self.num_heads, self.head_dim
+        )
 
         vec1, vec2, vec3 = self.vec_projection(normalized_vector).split(
             self.hidden_channels, dim=-1
@@ -190,7 +204,9 @@ class ViSMP(nn.Module):
             q, k, value, dk, dv, normalized_vector, edge_index, distances, directions
         )
 
-        edge_update = self._edge_update(normalized_vector, edge_index, directions, edge_attr)
+        edge_update = self._edge_update(
+            normalized_vector, edge_index, directions, edge_attr
+        )
         out1, out2, out3 = self.output_projection(scalar_message).split(
             self.hidden_channels, dim=-1
         )
@@ -213,17 +229,18 @@ class ViSMP(nn.Module):
         source, target = edge_index
         # ViSNet intentionally uses an activated dot-product gate, not softmax.
         attention = (q[target] * k[source] * dk).sum(dim=-1)
-        attention = self.attn_activation(attention) * self.cutoff(distances).unsqueeze(-1)
+        attention = self.attn_activation(attention) * self.cutoff(distances).unsqueeze(
+            -1
+        )
         weighted_value = (value[source] * dv * attention.unsqueeze(-1)).reshape(
             -1, self.hidden_channels
         )
         scalar_gate, direction_gate = self.activation(
             self.scalar_projection(weighted_value)
         ).split(self.hidden_channels, dim=-1)
-        vector_messages = (
-            vector[source] * scalar_gate.unsqueeze(1)
-            + directions.unsqueeze(-1) * direction_gate.unsqueeze(1)
-        )
+        vector_messages = vector[source] * scalar_gate.unsqueeze(
+            1
+        ) + directions.unsqueeze(-1) * direction_gate.unsqueeze(1)
         scalar_messages = scatter(
             weighted_value,
             target,
@@ -275,17 +292,23 @@ class GatedEquivariantBlock(nn.Module):
         self.vec1_projection = Dense(hidden_channels, hidden_channels, bias=False)
         self.vec2_projection = Dense(hidden_channels, out_channels, bias=False)
         self.update_network = nn.Sequential(
-            Dense(hidden_channels * 2, hidden_channels, activation=build_activation(activation)),
+            Dense(
+                hidden_channels * 2,
+                hidden_channels,
+                activation=build_activation(activation),
+            ),
             Dense(hidden_channels, out_channels * 2),
         )
-        self.scalar_activation = build_activation(activation) if scalar_activation else nn.Identity()
+        self.scalar_activation = (
+            build_activation(activation) if scalar_activation else nn.Identity()
+        )
 
     def forward(self, scalar: Tensor, vector: Tensor) -> tuple[Tensor, Tensor]:
         vector_norm = torch.linalg.vector_norm(self.vec1_projection(vector), dim=-2)
         projected_vector = self.vec2_projection(vector)
-        scalar, gate = self.update_network(torch.cat((scalar, vector_norm), dim=-1)).split(
-            self.out_channels, dim=-1
-        )
+        scalar, gate = self.update_network(
+            torch.cat((scalar, vector_norm), dim=-1)
+        ).split(self.out_channels, dim=-1)
         return self.scalar_activation(scalar), gate.unsqueeze(1) * projected_vector
 
 

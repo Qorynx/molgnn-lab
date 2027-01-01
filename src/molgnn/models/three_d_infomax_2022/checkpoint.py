@@ -82,9 +82,9 @@ def _allowlisted_load(path: Path) -> dict[str, object]:
         UInt32DType,
         UInt64DType,
     ]
-    torch.serialization.add_safe_globals(allowlist)
     try:
-        payload = torch.load(path, map_location="cpu", weights_only=True)
+        with torch.serialization.safe_globals(allowlist):
+            payload = torch.load(path, map_location="cpu", weights_only=True)
     except Exception as exc:
         raise CheckpointError(f"checkpoint could not be loaded safely: {exc}") from exc
     if not isinstance(payload, dict):
@@ -92,7 +92,9 @@ def _allowlisted_load(path: Path) -> dict[str, object]:
     return payload
 
 
-def _validate_official_payload(payload: dict[str, object]) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
+def _validate_official_payload(
+    payload: dict[str, object],
+) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
     for section in ("model_state_dict", "model3d_state_dict"):
         if not isinstance(payload.get(section), dict):
             raise CheckpointError(f"checkpoint is missing '{section}'")
@@ -101,7 +103,9 @@ def _validate_official_payload(payload: dict[str, object]) -> tuple[dict[str, Te
     assert isinstance(pna, dict) and isinstance(net3d, dict)
     non_tensor = [key for key, value in pna.items() if not isinstance(value, Tensor)]
     if non_tensor:
-        raise CheckpointError(f"non-tensor entries in model_state_dict: {non_tensor[:4]}")
+        raise CheckpointError(
+            f"non-tensor entries in model_state_dict: {non_tensor[:4]}"
+        )
     if len(pna) != EXPECTED_PNA_TENSOR_COUNT:
         raise CheckpointError(
             f"expected {EXPECTED_PNA_TENSOR_COUNT} PNA tensors, found {len(pna)}"
@@ -199,7 +203,9 @@ safety_notes: >-
 """
 
 
-def pin_pretrained_artifacts(source_path: str | Path, output_dir: str | Path) -> dict[str, object]:
+def pin_pretrained_artifacts(
+    source_path: str | Path, output_dir: str | Path
+) -> dict[str, object]:
     """Copy the verified original next to its converted encoder artifact."""
 
     import shutil
@@ -264,8 +270,13 @@ def load_pretrained_encoder(model, path: str | Path) -> dict[str, object]:
     if not location.is_file():
         raise CheckpointError(f"converted checkpoint does not exist: {location}")
     payload = torch.load(location, map_location="cpu", weights_only=True)
-    if not isinstance(payload, dict) or payload.get("scope") != "three_d_infomax_pna_encoder":
-        raise CheckpointError(f"not a converted 3D Infomax encoder artifact: {location}")
+    if (
+        not isinstance(payload, dict)
+        or payload.get("scope") != "three_d_infomax_pna_encoder"
+    ):
+        raise CheckpointError(
+            f"not a converted 3D Infomax encoder artifact: {location}"
+        )
     state = payload.get("encoder_state")
     if not isinstance(state, dict):
         raise CheckpointError("converted artifact is missing 'encoder_state'")

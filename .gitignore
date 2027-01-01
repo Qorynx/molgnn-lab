@@ -24,6 +24,7 @@ tests/
 # Keep only framework-level contract regressions in version control.
 !tests/
 tests/*
+!tests/conftest.py
 !tests/test_architecture_fidelity.py
 !tests/test_model_input_contracts.py
 !tests/test_registry.py
@@ -31,11 +32,29 @@ tests/*
 !tests/test_cli_hooks.py
 !tests/test_geometry_pipeline.py
 !tests/test_moleculenet_smoke.py
+!tests/test_benchmark_protocol.py
+!tests/test_source_profiles.py
+!tests/test_source_profile_lifecycle.py
+!tests/source_oracles.py
+!tests/test_attentivefp_classification.py
+!tests/test_objectives.py
+!tests/test_mvgnn_source.py
+!tests/mvgnn_oracle.py
+!tests/molclr_oracle.py
+!tests/grover_oracle.py
+!tests/test_grover_source.py
+!tests/test_grover_lifecycle.py
+!tests/test_molclr_source.py
+!tests/test_molclr_lifecycle.py
+!tests/test_independent_targets.py
+!tests/ports/
+!tests/ports/*.py
 uv.lock
 
 # Keep public example and smoke configurations
 configs/*
 !configs/example.yaml
+!configs/esol_source_profiles.yaml
 !configs/ampnn_smoke.yaml
 !configs/emnn_smoke.yaml
 

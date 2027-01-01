@@ -78,13 +78,17 @@ class SegmentedSelfAttention(nn.Module):
             raise ValueError("group indices must form contiguous graph segments")
 
         chunks = torch.split(x, counts.tolist())
-        return torch.cat([self._attend(chunk) for chunk in chunks], dim=0)
+        return torch.cat([self.attend(chunk) for chunk in chunks], dim=0)
 
-    def _attend(self, x: Tensor) -> Tensor:
+    def attend(self, x: Tensor) -> Tensor:
         length = x.shape[0]
-        query = self.query(x).view(length, self.num_heads, self.head_dim).transpose(0, 1)
+        query = (
+            self.query(x).view(length, self.num_heads, self.head_dim).transpose(0, 1)
+        )
         key = self.key(x).view(length, self.num_heads, self.head_dim).transpose(0, 1)
-        value = self.value(x).view(length, self.num_heads, self.head_dim).transpose(0, 1)
+        value = (
+            self.value(x).view(length, self.num_heads, self.head_dim).transpose(0, 1)
+        )
         scores = torch.matmul(query, key.transpose(-2, -1)) / math.sqrt(self.head_dim)
         weights = self.dropout(F.softmax(scores, dim=-1))
         context = torch.matmul(weights, value)
@@ -164,7 +168,9 @@ class HierarchicalDirectedEncoder(nn.Module):
         edge_batch = node_batch[source]
 
         for _ in range(1, self.depth):
-            incoming = scatter(message, target, dim=0, dim_size=x.shape[0], reduce="sum")
+            incoming = scatter(
+                message, target, dim=0, dim_size=x.shape[0], reduce="sum"
+            )
             dmpnn_message = self.W_h(incoming[source] - message[reverse_edge_index])
             attended_message = self.W_a(self.edge_attention(message, edge_batch))
             gate = torch.sigmoid(
@@ -184,14 +190,18 @@ class HierarchicalDirectedEncoder(nn.Module):
         )
         return self._self_attentive_readout(node_hidden, node_batch)
 
-    def _self_attentive_readout(self, node_hidden: Tensor, node_batch: Tensor) -> Tensor:
+    def _self_attentive_readout(
+        self, node_hidden: Tensor, node_batch: Tensor
+    ) -> Tensor:
         """Apply source-style dense node readout independently per graph."""
 
         num_graphs = int(node_batch.max().item()) + 1
         counts = torch.bincount(node_batch, minlength=num_graphs)
         embeddings: list[Tensor] = []
         for nodes in torch.split(node_hidden, counts.tolist()):
-            attention = F.softmax(torch.matmul(self.W_a(nodes), nodes.transpose(0, 1)), dim=1)
+            attention = F.softmax(
+                torch.matmul(self.W_a(nodes), nodes.transpose(0, 1)), dim=1
+            )
             attended = torch.matmul(attention, nodes)
             attended = self.dropout(F.relu(self.W_b(attended)))
             embeddings.append((nodes + attended).mean(dim=0))
@@ -228,7 +238,9 @@ class HierarchicalInteractionEncoder(nn.Module):
 
     def forward(self, x: Tensor, node_batch: Tensor) -> Tensor:
         projected = self.atom_projection(x)
-        enhanced = self.layer_norm(projected + self.cross_attention(projected, node_batch))
+        enhanced = self.layer_norm(
+            projected + self.cross_attention(projected, node_batch)
+        )
         num_graphs = int(node_batch.max().item()) + 1
         return scatter(enhanced, node_batch, dim=0, dim_size=num_graphs, reduce="mean")
 
@@ -236,6 +248,7 @@ class HierarchicalInteractionEncoder(nn.Module):
 class ConsensusFingerprintEncoder(nn.Module):
     """Five-view fingerprint consensus branch from the HimNet source."""
 
+    detach_pair_weights = False
     atom_pairs_dim = 2048
     maccs_dim = 167
     morgan_bits_dim = 2048
@@ -278,7 +291,9 @@ class ConsensusFingerprintEncoder(nn.Module):
         self.similarity_threshold = float(similarity_threshold)
         self.fp_encoders = nn.ModuleDict(
             {
-                "atom_pairs": _fingerprint_encoder(self.atom_pairs_dim, 512, hidden_dim, dropout),
+                "atom_pairs": _fingerprint_encoder(
+                    self.atom_pairs_dim, 512, hidden_dim, dropout
+                ),
                 "maccs": _fingerprint_encoder(self.maccs_dim, 256, hidden_dim, dropout),
                 "morgan_bits": _fingerprint_encoder(
                     self.morgan_bits_dim, 512, hidden_dim, dropout
@@ -291,31 +306,48 @@ class ConsensusFingerprintEncoder(nn.Module):
                 ),
             }
         )
-        self.enhancement_layer = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.Sigmoid())
+        self.enhancement_layer = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim), nn.Sigmoid()
+        )
         self.weight_generator = nn.Linear(5 * hidden_dim, 5)
         self.fusion_layer = nn.Linear(2 * hidden_dim, hidden_dim)
         self.register_buffer(
             "_pair_indices",
             torch.tensor(
-                ((0, 1), (0, 2), (0, 3), (0, 4), (1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4)),
+                (
+                    (0, 1),
+                    (0, 2),
+                    (0, 3),
+                    (0, 4),
+                    (1, 2),
+                    (1, 3),
+                    (1, 4),
+                    (2, 3),
+                    (2, 4),
+                    (3, 4),
+                ),
                 dtype=torch.long,
             ),
             persistent=False,
         )
 
     def forward(self, fp_features: Tensor) -> Tensor:
-        """Encode five fingerprint views and fuse their hard-threshold consensus."""
+        return self.encode_views(fp_features)[0]
+
+    def encode_views(self, fp_features: Tensor) -> tuple[Tensor, Tensor]:
+        """Return the fused encoding and five embeddings for contrastive learning."""
 
         if fp_features.ndim != 2 or fp_features.shape[1] != self.fingerprint_dim:
-            raise ValueError(
-                f"fp_features must have shape [B, {self.fingerprint_dim}]"
-            )
+            raise ValueError(f"fp_features must have shape [B, {self.fingerprint_dim}]")
         if fp_features.dtype != torch.float32:
             raise ValueError("fp_features must have dtype torch.float32")
 
         views = self._split_views(fp_features)
         encoded = torch.stack(
-            [self.fp_encoders[name](view) for name, view in zip(self._view_names, views, strict=True)],
+            [
+                self.fp_encoders[name](view)
+                for name, view in zip(self._view_names, views, strict=True)
+            ],
             dim=1,
         )
         normalized = F.normalize(encoded, dim=-1)
@@ -336,17 +368,25 @@ class ConsensusFingerprintEncoder(nn.Module):
         # irrelevant for rows with no pair because those rows use the exact
         # source fallback (the unweighted mean of all five views).
         masked_similarity = pair_similarity.masked_fill(~valid_pair, -1.0e9)
+        if self.detach_pair_weights:
+            masked_similarity = masked_similarity.detach()
         pair_weight = F.softmax(masked_similarity, dim=1)
         consensus = (pair_feature * pair_weight.unsqueeze(-1)).sum(dim=1)
         fallback = encoded.mean(dim=1)
         common = torch.where(valid_pair.any(dim=1, keepdim=True), consensus, fallback)
 
-        view_weight = F.softmax(self.weight_generator(encoded.flatten(start_dim=1)), dim=1)
+        view_weight = F.softmax(
+            self.weight_generator(encoded.flatten(start_dim=1)), dim=1
+        )
         weighted_views = (encoded * view_weight.unsqueeze(-1)).sum(dim=1)
         enhanced_common = common * self.enhancement_layer(common)
-        return self.fusion_layer(torch.cat((weighted_views, enhanced_common), dim=-1))
+        return self.fusion_layer(
+            torch.cat((weighted_views, enhanced_common), dim=-1)
+        ), encoded
 
-    def _split_views(self, fp_features: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+    def _split_views(
+        self, fp_features: Tensor
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
         start = 0
         result: list[Tensor] = []
         for width in (
@@ -396,7 +436,9 @@ class TwoViewAttentionFusion(nn.Module):
         scores = torch.matmul(query, key.transpose(-2, -1)) / math.sqrt(self.head_dim)
         weights = self.dropout(F.softmax(scores, dim=-1))
         context = torch.matmul(weights, value)
-        context = context.transpose(1, 2).contiguous().view(batch_size, 2, self.hidden_dim)
+        context = (
+            context.transpose(1, 2).contiguous().view(batch_size, 2, self.hidden_dim)
+        )
         return self.out_proj(context).mean(dim=1)
 
 
@@ -417,7 +459,11 @@ def _positive_int(value: int, field: str) -> None:
 
 
 def _dropout(value: float) -> None:
-    if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value < 1:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (float, int))
+        or not 0 <= value < 1
+    ):
         raise ValueError("dropout must be in [0, 1)")
 
 

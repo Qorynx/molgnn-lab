@@ -24,6 +24,7 @@ class Equiformer(BaseMolecularModel):
     Equiformer extra installed.
     """
 
+    qm9_basis: str | None = None
     required_batch_fields = (
         "atomic_number",
         "pos",
@@ -82,6 +83,7 @@ class Equiformer(BaseMolecularModel):
             max_atomic_number=max_atomic_number,
             average_degree=average_degree,
             average_num_nodes=average_num_nodes,
+            qm9_basis=self.qm9_basis,
         )
 
     def forward(self, batch: Batch) -> Tensor:

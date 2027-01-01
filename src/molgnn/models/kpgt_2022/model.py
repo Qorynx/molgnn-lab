@@ -10,8 +10,7 @@ resolved toward the official code so checkpoints stay loadable:
   complete attention;
 - distance bias from a learned path-length embedding plus position-specific
   path MLPs, computed once from the initial node states;
-- only fingerprint edges receive the special virtual-path embedding while
-  descriptor edges keep the generic path-length bias (official asymmetry);
+- both virtual path types share one bias after conversion to a boolean mask;
 - readout concatenates fingerprint-node, descriptor-node, and mean real
   line-node states; predictor uses GELU and returns raw ``[B, T]``.
 
@@ -279,7 +278,9 @@ class KPGT(BaseMolecularModel):
         # Attribute names mirror the official module for checkpoint loading.
         self.node_emb = AtomEmbedding(d_node_feats, d_g_feats, input_drop)
         self.edge_emb = BondEmbedding(d_edge_feats, d_g_feats, input_drop)
-        self.triplet_emb = TripletEmbedding(d_g_feats, d_fp_feats, d_md_feats, nn.GELU())
+        self.triplet_emb = TripletEmbedding(
+            d_g_feats, d_fp_feats, d_md_feats, nn.GELU()
+        )
         self.mask_emb = nn.Embedding(1, d_g_feats)
         self.model = LiGhTEncoder(
             d_g_feats=d_g_feats,
@@ -308,8 +309,12 @@ class KPGT(BaseMolecularModel):
     def validated_fields(self, batch: Batch) -> dict[str, Tensor]:
         """Extract and shape-check the KPGT tensor fields of one batch."""
 
-        fields = {name: getattr(batch, name, None) for name in self.required_batch_fields}
-        missing = [name for name, value in fields.items() if not isinstance(value, Tensor)]
+        fields = {
+            name: getattr(batch, name, None) for name in self.required_batch_fields
+        }
+        missing = [
+            name for name, value in fields.items() if not isinstance(value, Tensor)
+        ]
         if missing:
             raise ValueError(
                 f"batch is missing KPGT tensor field(s): {', '.join(missing)}"
@@ -361,7 +366,9 @@ class KPGT(BaseMolecularModel):
         edge_h = self.edge_emb(fields["kpgt_bond_attr"], indicators)
         return self.triplet_emb(node_h, edge_h, fp_nodes, md_nodes, indicators)
 
-    def project_knowledge(self, fields: dict[str, Tensor], node_graph_ids: Tensor) -> tuple[Tensor, Tensor]:
+    def project_knowledge(
+        self, fields: dict[str, Tensor], node_graph_ids: Tensor
+    ) -> tuple[Tensor, Tensor]:
         """Project per-graph fingerprints/descriptors onto every line-node."""
 
         fp_nodes = self.triplet_emb.fp_proj(fields["kpgt_fingerprint"])
@@ -388,7 +395,10 @@ class KPGT(BaseMolecularModel):
 
         fingerprint_states = states[indicators == FINGERPRINT_NODE_INDICATOR]
         descriptor_states = states[indicators == DESCRIPTOR_NODE_INDICATOR]
-        if fingerprint_states.shape[0] != batch_size or descriptor_states.shape[0] != batch_size:
+        if (
+            fingerprint_states.shape[0] != batch_size
+            or descriptor_states.shape[0] != batch_size
+        ):
             raise ValueError(
                 "each graph must provide exactly one fingerprint and one descriptor node"
             )
@@ -407,7 +417,11 @@ def _positive_int(value: object, name: str) -> None:
 
 
 def _probability(value: object, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < 1:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0 <= value < 1
+    ):
         raise ValueError(f"{name} must be a probability in [0, 1)")
 
 

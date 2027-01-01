@@ -60,8 +60,12 @@ class ExpNormalSmearing(nn.Module):
 
     def reset_parameters(self) -> None:
         means, betas = self._initial_parameters()
-        self.means.data.copy_(means.to(device=self.means.device, dtype=self.means.dtype))
-        self.betas.data.copy_(betas.to(device=self.betas.device, dtype=self.betas.dtype))
+        self.means.data.copy_(
+            means.to(device=self.means.device, dtype=self.means.dtype)
+        )
+        self.betas.data.copy_(
+            betas.to(device=self.betas.device, dtype=self.betas.dtype)
+        )
 
     def forward(self, distances: Tensor) -> Tensor:
         if distances.ndim != 1:
@@ -109,8 +113,12 @@ class GaussianSmearing(nn.Module):
 
     def reset_parameters(self) -> None:
         offset, coeff = self._initial_parameters()
-        self.offset.data.copy_(offset.to(device=self.offset.device, dtype=self.offset.dtype))
-        self.coeff.data.copy_(coeff.to(device=self.coeff.device, dtype=self.coeff.dtype))
+        self.offset.data.copy_(
+            offset.to(device=self.offset.device, dtype=self.offset.dtype)
+        )
+        self.coeff.data.copy_(
+            coeff.to(device=self.coeff.device, dtype=self.coeff.dtype)
+        )
 
     def forward(self, distances: Tensor) -> Tensor:
         if distances.ndim != 1:

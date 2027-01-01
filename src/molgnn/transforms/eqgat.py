@@ -10,7 +10,7 @@ from ..models.eqgat_2022.constants import EQGAT_CUTOFF, EQGAT_MAX_NEIGHBORS
 from .base import TransformError, geometry_is_proxy, with_shared_geometry
 
 
-def add_eqgat_inputs(data: MolecularData) -> MolecularData:
+def add_eqgat_inputs(data: MolecularData, *, atom3d: bool = False) -> MolecularData:
     """Attach EQGAT's capped directed radius graph to one unbatched sample.
 
     The shared geometry provider supplies coordinates. This transform derives
@@ -36,7 +36,9 @@ def add_eqgat_inputs(data: MolecularData) -> MolecularData:
     transformed = data.clone()
     transformed.atomic_number = atomic_number
     transformed.pos = pos
-    transformed.eqgat_edge_index = _radius_edge_index(pos)
+    transformed.eqgat_edge_index = _radius_edge_index(
+        pos.double() if atom3d else pos, atom3d=atom3d
+    )
     transformed.eqgat_geometry_is_proxy = torch.tensor(
         [geometry_is_proxy(data)], dtype=torch.bool, device=pos.device
     )
@@ -72,7 +74,7 @@ def _validate_native_inputs(
         )
 
 
-def _radius_edge_index(pos: Tensor) -> Tensor:
+def _radius_edge_index(pos: Tensor, *, atom3d: bool = False) -> Tensor:
     """Return nearest-first directed edges ``j -> i`` in EQGAT's radius.
 
     The official ATOM3D transform limits each target to 32 neighbors.  We
@@ -88,7 +90,20 @@ def _radius_edge_index(pos: Tensor) -> Tensor:
     chunk_size = 256
     for start in range(0, node_count, chunk_size):
         stop = min(start + chunk_size, node_count)
-        distances = torch.cdist(pos[start:stop], pos, p=2)
+        distances = torch.cdist(
+            pos[start:stop], pos, p=2, compute_mode="donot_use_mm_for_euclid_dist"
+        )
+        if atom3d:
+            inside = distances < EQGAT_CUTOFF
+            inside.scatter_(1, source_ids[start:stop, None], False)
+            if torch.any(inside.sum(1) > EQGAT_MAX_NEIGHBORS):
+                raise TransformError(
+                    "LBA radius exceeds 32 neighbors and requires backend-specific truncation"
+                )
+            targets, sources = inside.nonzero(as_tuple=True)
+            source_parts.append(sources)
+            target_parts.append(targets + start)
+            continue
         for local_target in range(stop - start):
             target = start + local_target
             keep = (source_ids != target) & (distances[local_target] < EQGAT_CUTOFF)

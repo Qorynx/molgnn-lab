@@ -17,8 +17,10 @@ Replicates ``OFFICIAL CODE`` ``chem/util.py::ExtractSubstructureContextPair``,
 
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 
+import networkx as nx
 import torch
 from torch import Tensor, nn
 from torch_geometric.data import Batch
@@ -46,7 +48,9 @@ class ContextPairBatch:
         )
 
 
-def _hop_distances(edge_index: Tensor, num_nodes: int, root: int, cutoff: int) -> dict[int, int]:
+def _hop_distances(
+    edge_index: Tensor, num_nodes: int, root: int, cutoff: int
+) -> dict[int, int]:
     adjacency: list[list[int]] = [[] for _ in range(num_nodes)]
     for u, v in edge_index.t().tolist():
         adjacency[u].append(v)
@@ -91,7 +95,9 @@ def extract_substructure_context(
     distances = _hop_distances(edge_index, num_atoms, root_idx, max(l2, k))
 
     substruct_nodes = [node for node, distance in distances.items() if distance <= k]
-    context_nodes = [node for node, distance in distances.items() if l1 < distance <= l2]
+    context_nodes = [
+        node for node, distance in distances.items() if l1 < distance <= l2
+    ]
     overlap_nodes = set(substruct_nodes).intersection(context_nodes)
     if not context_nodes or not overlap_nodes:
         return None
@@ -110,7 +116,9 @@ def extract_substructure_context(
         sub_edges = remap[sub_edges]
         return sub_x, sub_edges, sub_attr
 
-    x_substruct, edge_index_substruct, edge_attr_substruct = gather_graph(ordered_substruct)
+    x_substruct, edge_index_substruct, edge_attr_substruct = gather_graph(
+        ordered_substruct
+    )
     x_context, edge_index_context, edge_attr_context = gather_graph(ordered_context)
 
     overlap_in_context = torch.tensor(
@@ -120,7 +128,9 @@ def extract_substructure_context(
         "x_substruct": x_substruct,
         "edge_index_substruct": edge_index_substruct,
         "edge_attr_substruct": edge_attr_substruct,
-        "center_substruct_idx": torch.tensor([substruct_map[root_idx]], dtype=torch.long),
+        "center_substruct_idx": torch.tensor(
+            [substruct_map[root_idx]], dtype=torch.long
+        ),
         "x_context": x_context,
         "edge_index_context": edge_index_context,
         "edge_attr_context": edge_attr_context,
@@ -128,17 +138,73 @@ def extract_substructure_context(
     }
 
 
+def _source_context(
+    atom_attr: Tensor,
+    edge_index: Tensor,
+    bond_attr: Tensor,
+    *,
+    k: int,
+    l1: int,
+    l2: int,
+    root_idx: int,
+) -> dict[str, Tensor] | None:
+    """Follow NetworkX subgraph iteration, including non-monotone context IDs."""
+    graph = nx.Graph()
+    graph.add_nodes_from(range(len(atom_attr)))
+    for index in range(0, edge_index.size(1), 2):
+        source, target = edge_index[:, index].tolist()
+        graph.add_edge(source, target, row=index)
+
+    def neighbors(radius: int):
+        return nx.single_source_shortest_path_length(
+            graph, root_idx, radius or -1
+        ).keys()
+
+    substructure = neighbors(k)
+    context = set(neighbors(l1)).symmetric_difference(neighbors(l2))
+    anchors = context.intersection(set(substructure))
+    if not anchors:
+        return None
+
+    result = {}
+    for group, nodes in (("substruct", substructure), ("context", context)):
+        view = graph.subgraph(nodes)
+        mapping = {old: new for new, old in enumerate(view)}
+        relabeled = nx.relabel_nodes(view, mapping, copy=True)
+        edges = []
+        rows = []
+        for source, target, row in relabeled.edges(data="row"):
+            edges.extend(((source, target), (target, source)))
+            rows.extend((row, row))
+        result[f"x_{group}"] = atom_attr[list(mapping)]
+        result[f"edge_index_{group}"] = (
+            torch.tensor(edges, dtype=torch.long).reshape(-1, 2).t().contiguous()
+        )
+        result[f"edge_attr_{group}"] = bond_attr[rows]
+        if group == "substruct":
+            result["center_substruct_idx"] = torch.tensor([mapping[root_idx]])
+        else:
+            result["overlap_context_substruct_idx"] = torch.tensor(
+                [mapping[node] for node in anchors]
+            )
+    return result
+
+
 def build_context_pair_batch(
     samples: list,
     *,
     k: int = 5,
     csize: int = 3,
-    generator: torch.Generator | None = None,
+    generator: torch.Generator | random.Random | None = None,
+    source_order: bool = False,
 ) -> ContextPairBatch:
     """Sample roots and collate every molecule with a usable context."""
 
     if not samples:
         raise ValueError("context prediction requires at least one sample")
+    if k < 1 or csize < 1:
+        raise ValueError("ContextPred requires positive k and csize")
+    extract = _source_context if source_order else extract_substructure_context
     l1 = k - 1
     l2 = l1 + csize
 
@@ -151,11 +217,14 @@ def build_context_pair_batch(
     cumsum_substruct = 0
     cumsum_context = 0
 
-    for sample_index, sample in enumerate(samples):
+    for sample in samples:
         atom_attr = sample.pretrain_gnns_atom_attr
         num_atoms = int(atom_attr.shape[0])
-        root_idx = int(torch.randint(num_atoms, (1,), generator=generator).item())
-        extracted = extract_substructure_context(
+        if isinstance(generator, random.Random):
+            root_idx = generator.sample(range(num_atoms), 1)[0]
+        else:
+            root_idx = int(torch.randint(num_atoms, (1,), generator=generator).item())
+        extracted = extract(
             atom_attr,
             sample.edge_index,
             sample.pretrain_gnns_bond_attr,
@@ -168,6 +237,7 @@ def build_context_pair_batch(
             continue  # official behavior: skip graphs without a context
         substruct_data = sample.clone()
         substruct_data.x = extracted["x_substruct"]
+        substruct_data.num_nodes = substruct_data.x.size(0)
         substruct_data.edge_index = extracted["edge_index_substruct"]
         substruct_data.edge_attr = extracted["edge_attr_substruct"]
         # The encoder consumes the model-local categorical view, so the
@@ -177,6 +247,7 @@ def build_context_pair_batch(
         substruct_data.pretrain_gnns_bond_attr = extracted["edge_attr_substruct"]
         context_data = sample.clone()
         context_data.x = extracted["x_context"]
+        context_data.num_nodes = context_data.x.size(0)
         context_data.edge_index = extracted["edge_index_context"]
         context_data.edge_attr = extracted["edge_attr_context"]
         context_data.pretrain_gnns_atom_attr = extracted["x_context"]
@@ -189,9 +260,7 @@ def build_context_pair_batch(
         centers.append(extracted["center_substruct_idx"] + cumsum_substruct)
         overlaps.append(extracted["overlap_context_substruct_idx"] + cumsum_context)
         anchor_count = int(extracted["overlap_context_substruct_idx"].shape[0])
-        owners.append(
-            torch.full((anchor_count,), len(sizes), dtype=torch.long)
-        )
+        owners.append(torch.full((anchor_count,), len(sizes), dtype=torch.long))
         sizes.append(anchor_count)
 
         cumsum_substruct += int(extracted["x_substruct"].shape[0])
@@ -216,9 +285,11 @@ def build_context_pair_batch(
 def cycle_index(num: int, shift: int) -> Tensor:
     """Official cyclic shift used to build negative contexts."""
 
-    arr = torch.arange(num) + shift
-    arr[-shift:] = torch.arange(shift)
-    return arr
+    if not 1 <= shift <= num:
+        raise ValueError(
+            "ContextPred requires a cyclic shift between 1 and the batch size"
+        )
+    return torch.arange(num).roll(-shift)
 
 
 class ContextPredObjective(nn.Module):
@@ -268,8 +339,12 @@ class ContextPredObjective(nn.Module):
         pred_neg = (substruct_rep.repeat((self.neg_samples, 1)) * negatives).sum(dim=1)
 
         criterion = nn.BCEWithLogitsLoss()
-        loss_pos = criterion(pred_pos.double(), torch.ones_like(pred_pos))
-        loss_neg = criterion(pred_neg.double(), torch.zeros_like(pred_neg))
+        loss_pos = criterion(
+            pred_pos.double(), torch.ones_like(pred_pos, dtype=torch.double)
+        )
+        loss_neg = criterion(
+            pred_neg.double(), torch.zeros_like(pred_neg, dtype=torch.double)
+        )
         return {
             "loss": loss_pos + self.neg_samples * loss_neg,
             "loss_pos": loss_pos,

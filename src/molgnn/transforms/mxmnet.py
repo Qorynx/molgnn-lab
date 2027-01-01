@@ -31,7 +31,7 @@ class MXMNetData(MolecularData):
         return super().__cat_dim__(key, value, *args, **kwargs)
 
 
-def add_mxmnet_inputs(data: MolecularData) -> MXMNetData:
+def add_mxmnet_inputs(data: MolecularData, *, release: bool = False) -> MXMNetData:
     """Attach MXMNet topology while preserving canonical graph fields."""
 
     sample = _sample_id(data)
@@ -55,9 +55,11 @@ def add_mxmnet_inputs(data: MolecularData) -> MXMNetData:
     local_edge_index = _bidirected_local_graph(
         edge_index, num_nodes=atomic_number.shape[0]
     )
-    global_edge_index = _radius_graph(pos, cutoff=MXMNET_GLOBAL_CUTOFF, sample=sample)
+    global_edge_index = _radius_graph(
+        pos, cutoff=MXMNET_GLOBAL_CUTOFF, sample=sample, release=release
+    )
     two_hop, one_hop = _local_edge_pairs(
-        local_edge_index, num_nodes=atomic_number.shape[0]
+        local_edge_index, num_nodes=atomic_number.shape[0], include_base=release
     )
 
     transformed = MXMNetData(**data.clone()._store)
@@ -142,7 +144,12 @@ def _bidirected_local_graph(edge_index: Tensor, *, num_nodes: int) -> Tensor:
 
 
 def _radius_graph(
-    pos: Tensor, *, cutoff: float, sample: int | str, chunk_size: int = 256
+    pos: Tensor,
+    *,
+    cutoff: float,
+    sample: int | str,
+    chunk_size: int = 256,
+    release: bool = False,
 ) -> Tensor:
     """Return source-major directed radius edges without quadratic storage."""
 
@@ -157,17 +164,26 @@ def _radius_graph(
         non_self = sources[:, None] != targets[None, :]
         if bool(((distances <= 1.0e-8) & non_self).any()):
             raise TransformError(f"sample {sample} contains coincident distinct atoms")
-        pairs = torch.nonzero(non_self & (distances <= cutoff), as_tuple=False)
+        neighbors = distances < cutoff if release else distances <= cutoff
+        if release and bool((neighbors.sum(dim=1) > 500).any()):
+            # radius() keeps the query itself in its 500-entry cap before remove_self_loops.
+            keep = torch.argsort(distances, dim=1, stable=True)[:, :500]
+            neighbors &= torch.zeros_like(neighbors).scatter_(1, keep, True)
+        pairs = torch.nonzero(non_self & neighbors, as_tuple=False)
         if pairs.numel():
             source_parts.append(sources[pairs[:, 0]])
             target_parts.append(targets[pairs[:, 1]])
     if not source_parts:
         return torch.empty((2, 0), dtype=torch.long, device=pos.device)
-    return torch.stack((torch.cat(source_parts), torch.cat(target_parts)), dim=0)
+    edges = torch.stack((torch.cat(source_parts), torch.cat(target_parts)), dim=0)
+    # Global_MP uses target_to_source on the radius query/neighbor table.
+    return edges.flip(0) if release else edges
 
 
-def _local_edge_pairs(edge_index: Tensor, *, num_nodes: int) -> tuple[Tensor, Tensor]:
-    """Build paper-correct two-hop and one-hop directed-angle tables."""
+def _local_edge_pairs(
+    edge_index: Tensor, *, num_nodes: int, include_base: bool = False
+) -> tuple[Tensor, Tensor]:
+    """The release includes the base edge among the incoming edges at i."""
 
     edge_count = edge_index.shape[1]
     if edge_count == 0:
@@ -193,7 +209,8 @@ def _local_edge_pairs(edge_index: Tensor, *, num_nodes: int) -> tuple[Tensor, Te
             two_base.append(torch.full_like(incoming, base_edge))
 
         siblings = incoming_by_target[i]
-        siblings = siblings[source[siblings] != j]
+        if not include_base:
+            siblings = siblings[source[siblings] != j]
         if siblings.numel():
             one_sibling.append(siblings)
             one_base.append(torch.full_like(siblings, base_edge))

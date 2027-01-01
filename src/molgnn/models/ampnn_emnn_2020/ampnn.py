@@ -26,6 +26,7 @@ class AMPNN(BaseMolecularModel):
     """
 
     required_batch_fields = ("x", "edge_index", "ampnn_edge_type", "batch")
+    native_fields = ("drug_atom_features", "edge_index", "ampnn_edge_type", "batch")
 
     def __init__(
         self,
@@ -41,8 +42,16 @@ class AMPNN(BaseMolecularModel):
         dropout: float = 0.0,
         num_targets: int = 1,
         num_edge_types: int = 4,
+        feature_profile: str = "canonical",
+        output_dropout: float | None = None,
     ) -> None:
         super().__init__()
+        if feature_profile not in {"canonical", "drug_discovery"}:
+            raise ValueError("Unknown AMPNN input profile")
+        self.native = feature_profile == "drug_discovery"
+        if self.native:
+            self.required_batch_fields = self.native_fields
+            atom_dim = 75
         for value, name in (
             (atom_dim, "atom_dim"),
             (message_dim, "message_dim"),
@@ -100,7 +109,7 @@ class AMPNN(BaseMolecularModel):
             gather_dim,
             predictor_hidden_dims,
             num_targets,
-            dropout=dropout,
+            dropout=dropout if output_dropout is None else output_dropout,
             bias=False,
         )
 
@@ -112,6 +121,10 @@ class AMPNN(BaseMolecularModel):
         for _ in range(self.num_message_passing_steps):
             messages = self._aggregate_messages(hidden, edge_index, edge_type)
             hidden = self.gru(messages, hidden)
+        if self.native:
+            # The dense source masks padded and degree-zero rows in GraphGather.
+            active = torch.bincount(edge_index[0], minlength=x.shape[0]) > 0
+            hidden, x, graph_batch = hidden[active], x[active], graph_batch[active]
         graph_embeddings = self.graph_gather(hidden, x, graph_batch, num_graphs)
         return self.predictor(graph_embeddings)
 
