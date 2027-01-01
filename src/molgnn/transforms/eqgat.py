@@ -7,31 +7,14 @@ from torch import Tensor
 
 from ..data import MolecularData
 from ..models.eqgat_2022.constants import EQGAT_CUTOFF, EQGAT_MAX_NEIGHBORS
-from .base import TransformError, geometry_is_proxy, with_shared_geometry
+from .base import TransformError, geometry_inputs, geometry_is_proxy
 
 
 def add_eqgat_inputs(data: MolecularData, *, atom3d: bool = False) -> MolecularData:
-    """Attach EQGAT's capped directed radius graph to one unbatched sample.
+    """Attach EQGAT's capped directed radius graph to one unbatched sample."""
 
-    The shared geometry provider supplies coordinates. This transform derives
-    only EQGAT's capped directed radius graph.
-    """
-
-    sample = _sample_id(data)
-    if getattr(data, "batch", None) is not None:
-        raise TransformError(
-            f"sample {sample} is already batched; EQGAT inputs must be derived before batching"
-        )
-
-    atomic_number = getattr(data, "atomic_number", None)
-    pos = getattr(data, "pos", None)
-    if atomic_number is None and pos is None:
-        data = with_shared_geometry(data)
-        atomic_number = data.atomic_number
-        pos = data.pos
-    _validate_native_inputs(atomic_number, pos, sample=sample)
-    assert isinstance(atomic_number, Tensor)
-    assert isinstance(pos, Tensor)
+    data = geometry_inputs(data)
+    atomic_number, pos = data.atomic_number, data.pos
 
     transformed = data.clone()
     transformed.atomic_number = atomic_number
@@ -43,35 +26,6 @@ def add_eqgat_inputs(data: MolecularData, *, atom3d: bool = False) -> MolecularD
         [geometry_is_proxy(data)], dtype=torch.bool, device=pos.device
     )
     return transformed
-
-
-def _validate_native_inputs(
-    atomic_number: object, pos: object, *, sample: int | str
-) -> None:
-    if not isinstance(atomic_number, Tensor):
-        raise TransformError(
-            f"sample {sample} requires atomic_number for native EQGAT geometry"
-        )
-    if (
-        atomic_number.ndim != 1
-        or atomic_number.numel() < 1
-        or atomic_number.dtype != torch.long
-        or bool((atomic_number <= 0).any())
-    ):
-        raise TransformError(
-            f"sample {sample} atomic_number must be a non-empty positive long tensor with shape [N]"
-        )
-    if not isinstance(pos, Tensor):
-        raise TransformError(f"sample {sample} requires pos for native EQGAT geometry")
-    if (
-        pos.shape != (atomic_number.shape[0], 3)
-        or pos.dtype != torch.float32
-        or pos.device != atomic_number.device
-        or not bool(torch.isfinite(pos).all())
-    ):
-        raise TransformError(
-            f"sample {sample} pos must have shape [N, 3] finite float32 on the atomic_number device"
-        )
 
 
 def _radius_edge_index(pos: Tensor, *, atom3d: bool = False) -> Tensor:
@@ -118,13 +72,6 @@ def _radius_edge_index(pos: Tensor, *, atom3d: bool = False) -> Tensor:
     if not source_parts:
         return torch.empty((2, 0), dtype=torch.long, device=pos.device)
     return torch.stack((torch.cat(source_parts), torch.cat(target_parts)), dim=0)
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
 
 
 __all__ = ["add_eqgat_inputs"]

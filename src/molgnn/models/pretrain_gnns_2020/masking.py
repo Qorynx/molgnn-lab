@@ -1,19 +1,7 @@
-"""Attribute Masking for Pretrain-GNNs (model-owned pretraining stage).
+"""Attribute masking from chem/util.py and chem/pretrain_masking.py.
 
-Replicates ``OFFICIAL CODE chem/util.py::MaskAtom`` plus the training loop of
-``chem/pretrain_masking.py``:
-
-- per molecule ``sample_size = int(num_atoms * mask_rate + 1)`` distinct atoms
-  are chosen (may exceed 15% on small molecules — official behavior);
-- the mask label is copied from the atom row BEFORE corruption;
-- masked atoms get ``(mask_token=119, chirality=0)``;
-- optional bond masking corrupts both directed edges of every undirected bond
-  touching a masked atom with ``(mask_bond_type=5, 0)``; the label set keeps
-  one entry per unique undirected bond, independent of how the two directions
-  are ordered in ``edge_index`` (the official ``[::2]`` pairing assumed
-  adjacency, this implementation pairs explicitly);
-- everything operates on clones; input samples never mutate.
-"""
+Mask both directions of incident bonds but retain one label per bond,
+even for shuffled edges."""
 
 from __future__ import annotations
 
@@ -150,14 +138,7 @@ def build_attribute_mask_batch(
 
 
 class AttributeMaskingObjective(nn.Module):
-    """Official heads and losses for Attribute Masking.
-
-    ``input_dim`` is the encoder's node-representation width and must match
-    the ``JK`` mode (``(num_layer + 1) * emb_dim`` for ``concat``, ``emb_dim``
-    otherwise). The atom head predicts 119 classes; the bond head predicts the
-    four real bond classes. The mask token ids (119 for atoms, 5 for bonds)
-    are corruption-only inputs and are never output classes.
-    """
+    """Predict the original atom and bond classes, excluding corruption tokens."""
 
     def __init__(self, input_dim: int) -> None:
         super().__init__()

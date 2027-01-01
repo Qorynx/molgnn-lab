@@ -10,8 +10,91 @@ from torch_geometric.nn import GATConv
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
-from .layers import FeatureAttention, NTNConv
+from ..contracts import (
+    batch_tensors,
+    positive_int,
+    validate_batched_molecular_graph,
+    validate_dropout,
+)
+
+
+class NTNConv(nn.Module):
+    """Neural tensor message passing from the HiGNN reference implementation."""
+
+    def __init__(
+        self, hidden_dim: int, num_slices: int = 2, dropout: float = 0.2
+    ) -> None:
+        super().__init__()
+        positive_int(hidden_dim, "hidden_dim")
+        positive_int(num_slices, "num_slices")
+        if hidden_dim % num_slices:
+            raise ValueError("hidden_dim must be divisible by num_slices")
+        validate_dropout(dropout)
+
+        self.hidden_dim = hidden_dim
+        self.num_slices = num_slices
+        self.dropout = float(dropout)
+        self.node_projection = nn.Linear(hidden_dim, hidden_dim, bias=False)
+        self.edge_projection = nn.Linear(hidden_dim, hidden_dim, bias=False)
+        self.bilinear = nn.Bilinear(hidden_dim, hidden_dim, num_slices, bias=False)
+        self.block = nn.Linear(3 * hidden_dim, num_slices)
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        nn.init.xavier_uniform_(self.node_projection.weight)
+        nn.init.xavier_uniform_(self.edge_projection.weight)
+        self.bilinear.reset_parameters()
+        self.block.reset_parameters()
+
+    def forward(self, x: Tensor, edge_index: Tensor, edge_attr: Tensor) -> Tensor:
+        source, target = edge_index
+        if source.numel() == 0:
+            return x.new_zeros(x.shape)
+
+        projected_x = self.node_projection(x)
+        projected_edge = self.edge_projection(edge_attr)
+        target_x = projected_x[target]
+        source_x = projected_x[source]
+        attention = torch.tanh(
+            self.bilinear(target_x, source_x)
+            + self.block(torch.cat((target_x, projected_edge, source_x), dim=-1))
+        )
+        attention = F.dropout(attention, p=self.dropout, training=self.training)
+
+        values = torch.maximum(source_x, projected_edge).reshape(
+            -1, self.num_slices, self.hidden_dim // self.num_slices
+        )
+        messages = (attention.unsqueeze(-1) * values).reshape(-1, self.hidden_dim)
+        return scatter(messages, target, dim=0, dim_size=x.shape[0], reduce="sum")
+
+
+class FeatureAttention(nn.Module):
+    """Shared max/sum channel attention over a node grouping."""
+
+    def __init__(self, hidden_dim: int, reduction: int = 4) -> None:
+        super().__init__()
+        positive_int(hidden_dim, "hidden_dim")
+        positive_int(reduction, "reduction")
+        if hidden_dim % reduction:
+            raise ValueError("hidden_dim must be divisible by reduction")
+        self.mlp = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim // reduction, bias=False),
+            nn.ReLU(),
+            nn.Linear(hidden_dim // reduction, hidden_dim, bias=False),
+        )
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        for layer in self.mlp:
+            if isinstance(layer, nn.Linear):
+                layer.reset_parameters()
+
+    def forward(self, x: Tensor, group: Tensor) -> Tensor:
+        num_groups = int(group.max().item()) + 1
+        maximum = scatter(x, group, dim=0, dim_size=num_groups, reduce="max")
+        total = scatter(x, group, dim=0, dim_size=num_groups, reduce="sum")
+        weights = torch.sigmoid(self.mlp(maximum) + self.mlp(total))
+        return x * weights[group]
 
 
 class HiGNN(BaseMolecularModel):
@@ -48,7 +131,7 @@ class HiGNN(BaseMolecularModel):
             (feature_reduction, "feature_reduction"),
             (num_targets, "num_targets"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if hidden_dim % num_slices:
             raise ValueError("hidden_dim must be divisible by num_slices")
         if hidden_dim % feature_reduction:
@@ -90,7 +173,6 @@ class HiGNN(BaseMolecularModel):
         self.atom_projection.reset_parameters()
         self.bond_projection.reset_parameters()
         for convolution in self.convolutions:
-            assert isinstance(convolution, NTNConv)
             convolution.reset_parameters()
         self.gate.reset_parameters()
         self.feature_attention.reset_parameters()
@@ -162,7 +244,6 @@ class HiGNN(BaseMolecularModel):
         x = F.relu(self.atom_projection(raw_x))
         edge_attr = F.relu(self.bond_projection(raw_edge_attr))
         for convolution in self.convolutions:
-            assert isinstance(convolution, NTNConv)
             message = F.relu(convolution(x, edge_index, edge_attr))
             beta = torch.sigmoid(
                 self.gate(torch.cat((x, message, x - message), dim=-1))
@@ -176,10 +257,7 @@ class HiGNN(BaseMolecularModel):
     ) -> tuple[
         Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, int, int
     ]:
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
+        values = batch_tensors(batch, self.required_batch_fields)
         (
             x,
             edge_index,
@@ -189,13 +267,6 @@ class HiGNN(BaseMolecularModel):
             fragments,
             graph_batch,
         ) = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(brics_edge_index, Tensor)
-        assert isinstance(brics_edge_attr, Tensor)
-        assert isinstance(fragments, Tensor)
-        assert isinstance(graph_batch, Tensor)
 
         if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
             raise ValueError(f"batch.x must have shape [N, {self.atom_dim}]")
@@ -290,9 +361,4 @@ class HiGNN(BaseMolecularModel):
             raise ValueError(f"batch.{field}_index contains an invalid node index")
 
 
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
-
-
-__all__ = ["HiGNN"]
+__all__ = ["FeatureAttention", "HiGNN", "NTNConv"]

@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from ..models.chemrl_gem_2022.constants import (
     ATOM_FEATURE_NAMES,
     BOND_FEATURE_NAMES,
@@ -23,7 +23,7 @@ def _compoundkit_features(data: MolecularData) -> tuple[Tensor, Tensor, Tensor]:
     for atom in mol.GetAtoms():
         if atom.GetAtomicNum() == 0:
             raise TransformError(
-                f"sample {_sample_id(data)} GEM does not support dummy atoms"
+                f"sample {sample_id_of(data)} GEM does not support dummy atoms"
             )
         values = (
             atom.GetAtomicNum(),
@@ -62,30 +62,36 @@ def _compoundkit_features(data: MolecularData) -> tuple[Tensor, Tensor, Tensor]:
 def add_chemrl_gem_inputs(
     data: MolecularData, *, source_layout: bool = False
 ) -> MolecularData:
-    """Attach GEM's directed atom graph, line graph, lengths and angles.
-
-    The transform preserves canonical ``edge_index`` and builds the source
-    graph (including self-loops) in a namespaced field.  Geometry is supplied
-    only by the shared provider; no conformer is generated here.
-    """
-
-    sample = _sample_id(data)
+    """Build the directed atom graph with self-loops and its bond-angle graph."""
+    sample = sample_id_of(data)
     if getattr(data, "batch", None) is not None:
         raise TransformError(
             f"sample {sample} is already batched; GEM inputs are per-sample"
         )
     data = with_shared_geometry(data)
-    atomic_number = getattr(data, "atomic_number", None)
-    pos = getattr(data, "pos", None)
-    x = getattr(data, "x", None)
-    edge_index = getattr(data, "edge_index", None)
-    edge_attr = getattr(data, "edge_attr", None)
-    _validate_inputs(atomic_number, pos, x, edge_index, edge_attr, sample=sample)
-    assert isinstance(atomic_number, Tensor)
-    assert isinstance(pos, Tensor)
-    assert isinstance(x, Tensor)
-    assert isinstance(edge_index, Tensor)
-    assert isinstance(edge_attr, Tensor)
+    atomic_number, pos, x = data.atomic_number, data.pos, data.x
+    edge_index, edge_attr = data.edge_index, data.edge_attr
+    if x.shape[1] < 153:
+        raise TransformError(
+            f"sample {sample} requires the canonical 153-column atom features"
+        )
+    if (
+        not isinstance(edge_index, Tensor)
+        or edge_index.ndim != 2
+        or edge_index.shape[0] != 2
+        or edge_index.dtype != torch.long
+    ):
+        raise TransformError(f"sample {sample} edge_index must have shape [2, E]")
+    if (
+        not isinstance(edge_attr, Tensor)
+        or edge_attr.shape != (edge_index.shape[1], 14)
+        or edge_attr.dtype != torch.float32
+    ):
+        raise TransformError(
+            f"sample {sample} requires canonical 14-column bond features"
+        )
+    if edge_index.device != x.device or edge_attr.device != x.device:
+        raise TransformError(f"sample {sample} GEM tensors must share one device")
 
     if source_layout:
         atom_attr, edge_index, bond_attr = _compoundkit_features(data)
@@ -111,17 +117,16 @@ def add_chemrl_gem_inputs(
         gem_bond_length = torch.linalg.vector_norm(pos[target] - pos[source], dim=-1)
         angle_edge_index, angles = _bond_angle_graph(gem_edge_index, pos)
 
-    transformed = data.clone()
-    transformed.chemrl_gem_atom_attr = atom_attr
-    transformed.chemrl_gem_edge_index = gem_edge_index
-    transformed.chemrl_gem_bond_attr = gem_bond_attr
-    transformed.chemrl_gem_bond_length = gem_bond_length.to(torch.float32)
-    transformed.chemrl_gem_angle_edge_index = angle_edge_index
-    transformed.chemrl_gem_bond_angle = angles
-    transformed.chemrl_gem_geometry_is_proxy = torch.tensor(
+    data.chemrl_gem_atom_attr = atom_attr
+    data.chemrl_gem_edge_index = gem_edge_index
+    data.chemrl_gem_bond_attr = gem_bond_attr
+    data.chemrl_gem_bond_length = gem_bond_length.to(torch.float32)
+    data.chemrl_gem_angle_edge_index = angle_edge_index
+    data.chemrl_gem_bond_angle = angles
+    data.chemrl_gem_geometry_is_proxy = torch.tensor(
         [geometry_is_proxy(data)], dtype=torch.bool, device=pos.device
     )
-    return transformed
+    return data
 
 
 def _compoundkit_geometry(
@@ -150,65 +155,6 @@ def _compoundkit_geometry(
                 angles.append(np.arccos(cosine))
     line = edge_index.new_tensor(pairs).reshape(-1, 2).t().contiguous()
     return pos.new_tensor(lengths), line, pos.new_tensor(angles)
-
-
-def _validate_inputs(
-    atomic_number: object,
-    pos: object,
-    x: object,
-    edge_index: object,
-    edge_attr: object,
-    *,
-    sample: int | str,
-) -> None:
-    if (
-        not isinstance(atomic_number, Tensor)
-        or atomic_number.ndim != 1
-        or atomic_number.numel() < 1
-        or atomic_number.dtype != torch.long
-    ):
-        raise TransformError(
-            f"sample {sample} atomic_number must be a non-empty long vector"
-        )
-    if (
-        not isinstance(pos, Tensor)
-        or pos.shape != (atomic_number.shape[0], 3)
-        or pos.dtype != torch.float32
-        or not bool(torch.isfinite(pos).all())
-    ):
-        raise TransformError(
-            f"sample {sample} pos must have shape [N, 3] and finite float32 values"
-        )
-    if (
-        not isinstance(x, Tensor)
-        or x.ndim != 2
-        or x.shape[0] != atomic_number.shape[0]
-        or x.dtype != torch.float32
-        or x.shape[1] < 153
-    ):
-        raise TransformError(
-            f"sample {sample} requires the canonical 153-column atom features"
-        )
-    if (
-        not isinstance(edge_index, Tensor)
-        or edge_index.ndim != 2
-        or edge_index.shape[0] != 2
-        or edge_index.dtype != torch.long
-    ):
-        raise TransformError(f"sample {sample} edge_index must have shape [2, E]")
-    if (
-        not isinstance(edge_attr, Tensor)
-        or edge_attr.shape != (edge_index.shape[1], 14)
-        or edge_attr.dtype != torch.float32
-    ):
-        raise TransformError(
-            f"sample {sample} requires canonical 14-column bond features"
-        )
-    if any(
-        value.device != atomic_number.device
-        for value in (pos, x, edge_index, edge_attr)
-    ):
-        raise TransformError(f"sample {sample} GEM tensors must share one device")
 
 
 def _argmax_block(values: Tensor, start: int, width: int) -> Tensor:
@@ -297,13 +243,6 @@ def _bond_angle_graph(edge_index: Tensor, pos: Tensor) -> tuple[Tensor, Tensor]:
         ),
         torch.stack(angles).to(torch.float32),
     )
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
 
 
 __all__ = ["add_chemrl_gem_inputs"]

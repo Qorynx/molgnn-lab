@@ -90,32 +90,26 @@ class ComplexPotentialNet(PotentialNet):
         self.register_buffer("std", torch.ones(1))
 
     @staticmethod
-    def _validate_edge_tensors(
-        edge_index: Tensor,
+    def _validate_edge_types(
         edge_type: Tensor,
-        *,
+        edge_count: int,
         num_edge_types: int,
-        **settings: object,
-    ) -> int:
+        type_field: str,
+        device: torch.device,
+    ) -> None:
         if (
-            edge_type.ndim != 2
-            or edge_type.size(1) != num_edge_types
+            edge_type.shape != (edge_count, num_edge_types)
             or edge_type.dtype != torch.long
+            or edge_type.device != device
         ):
             raise ValueError(
-                "DGL PotentialNet requires a multi-hot channel matrix per edge"
+                f"batch.{type_field} requires a multi-hot channel matrix per edge"
             )
         if (
             not ((edge_type == 0) | (edge_type == 1)).all()
             or not edge_type.any(dim=1).all()
         ):
             raise ValueError("Invalid DGL PotentialNet relation channels")
-        return PotentialNet._validate_edge_tensors(
-            edge_index,
-            edge_type.argmax(dim=1),
-            num_edge_types=num_edge_types,
-            **settings,
-        )
 
     @torch.no_grad()
     def fit_training_statistics(self, training: Iterable[tuple[Data, Tensor]]) -> None:

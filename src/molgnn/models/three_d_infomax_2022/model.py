@@ -1,11 +1,4 @@
-"""3D Infomax downstream: PNA encoder, graph readout, prediction head.
-
-Provenance: ``OFFICIAL CODE`` revision ``5cd32629c690e119bcae8726acedefdb0aa037fc``
-(``models/pna.py``). The fine-tuned model of the paper keeps only the 2-D PNA
-encoder; Net3D and coordinates are pretraining-only and are never read here.
-The predictor returns raw ``[batch_size, num_targets]`` values (no sigmoid)
-so shared masked multitask losses apply unchanged.
-"""
+"""Downstream 2D PNA predictor from HannesStark/3DInfomax at 5cd32629c690e119bcae8726acedefdb0aa037fc."""
 
 from __future__ import annotations
 

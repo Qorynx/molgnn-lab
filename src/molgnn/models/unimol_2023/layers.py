@@ -1,19 +1,4 @@
-"""Custom Transformer layers ported from Uni-Mol (Zhou et al., ICLR 2023).
-
-The backbone is a pre-LN Transformer whose self-attention is augmented with
-an *additive pair bias* derived from 3-D inter-atomic distances (paper
-Eq. 1-2):
-
-    q_ij^{l+1} = q_ij^l + Q_i^T K_j / sqrt(d)          (Eq. 1)
-    Attn(Q, K, V) = softmax(Q K^T / sqrt(d) + q_ij) V  (Eq. 2)
-
-The pair bias is produced by a Gaussian RBF over pairwise distances
-(:class:`GaussianLayer`) projected to one value per attention head
-(:class:`NonLinearHead`).  Each :class:`TransformerEncoderLayer` adds the
-running pair representation to the attention logits and returns its own
-raw attention logits, which :class:`TransformerEncoderWithPair` threads
-into the updated pair representation.
-"""
+"""Uni-Mol pre-norm attention propagates pair logits from layer to layer."""
 
 from __future__ import annotations
 

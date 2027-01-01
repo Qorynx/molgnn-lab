@@ -8,7 +8,7 @@ from torch_geometric.data import Batch
 from torch_geometric.nn import GCNConv, global_mean_pool
 
 from .base import BaseMolecularModel
-from .contracts import validate_batched_molecular_graph
+from .contracts import positive_int, validate_batched_molecular_graph
 
 
 class GCNBaseline(BaseMolecularModel):
@@ -30,10 +30,10 @@ class GCNBaseline(BaseMolecularModel):
         dropout: float = 0.0,
     ) -> None:
         super().__init__()
-        _positive_int(atom_dim, "atom_dim")
-        _positive_int(hidden_dim, "hidden_dim")
-        _positive_int(num_layers, "num_layers")
-        _positive_int(num_targets, "num_targets")
+        positive_int(atom_dim, "atom_dim")
+        positive_int(hidden_dim, "hidden_dim")
+        positive_int(num_layers, "num_layers")
+        positive_int(num_targets, "num_targets")
         if (
             isinstance(dropout, bool)
             or not isinstance(dropout, (float, int))
@@ -83,11 +83,6 @@ class GCNBaseline(BaseMolecularModel):
             x = nn.functional.dropout(x, p=self.dropout, training=self.training)
         pooled = global_mean_pool(x, graph_batch, size=num_graphs)
         return self.predictor(pooled)
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["GCNBaseline"]

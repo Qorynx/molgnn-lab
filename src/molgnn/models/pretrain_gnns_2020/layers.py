@@ -1,20 +1,7 @@
-"""Source-compatible molecular GIN for Pretrain-GNNs (Hu et al., ICLR 2020).
+"""Pretrain-GNNs molecular GIN (Hu et al., ICLR 2020).
 
-Provenance: ``OFFICIAL CODE`` ``chem/model.py`` at the core chemistry
-revision ``6e69a06692b6870fbb381f336131314a42a0e983``. Module and parameter
-names mirror the official classes so the released 57-tensor checkpoints load
-without key remapping:
-
-- ``x_embedding1`` over 120 atomic-number slots (mask token ``119``);
-- ``x_embedding2`` over chirality tags (runtime 4 rows, official checkpoint
-  carries 3 and is adapted by the loader);
-- per layer a ``GINConv`` (self-loop bond type ``4``, bond embedding added to
-  the source message, sum aggregation, MLP ``H -> 2H -> H``) followed by
-  ``BatchNorm1d``;
-- ReLU + dropout on every layer except the last, which keeps dropout only so
-  ContextPred dot products stay sign-free;
-- JK aggregation ``last/concat/sum/max``.
-"""
+Parameter names follow chem/model.py at 6e69a06692b6870fbb381f336131314a42a0e983.
+The last layer omits ReLU so context dot products can take either sign."""
 
 from __future__ import annotations
 

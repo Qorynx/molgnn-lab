@@ -87,233 +87,95 @@ def register_builtin_transforms() -> None:
     from ..models.weave_2016.features import add_deepchem_weave
     from .himol import add_himol_directed
 
-    if "graphmvp_simple" not in _TRANSFORMS:
-        register_graph_transform("graphmvp_simple", add_graphmvp_simple)
-
-    if "graphmvp_ogb" not in _TRANSFORMS:
-        register_graph_transform("graphmvp_ogb", add_graphmvp_ogb)
-
-    if "molebert_native" not in _TRANSFORMS:
-        register_graph_transform("molebert_native", add_molebert_native)
-
-    if "pretrain_gnns_native" not in _TRANSFORMS:
-        register_graph_transform("pretrain_gnns_native", add_pretrain_gnns_native)
-
-    if "himol_directed" not in _TRANSFORMS:
-        register_graph_transform("himol_directed", add_himol_directed)
-
-    if "himnet_native" not in _TRANSFORMS:
-        register_graph_transform("himnet_native", add_himnet_source)
-
-    if "fragnet_exp1s" not in _TRANSFORMS:
-        register_graph_transform("fragnet_exp1s", add_exp1s)
-
-    if "mat_native" not in _TRANSFORMS:
-        register_graph_transform("mat_native", add_mat_native)
-
-    if "graphormer_pcq" not in _TRANSFORMS:
-        register_graph_transform("graphormer_pcq", add_token_paths)
-
-    if "transformer_m_pcq" not in _TRANSFORMS:
-        register_graph_transform("transformer_m_pcq", add_pcq_tokens)
-
-    if "transformer_m_qm9h" not in _TRANSFORMS:
-        register_graph_transform("transformer_m_qm9h", add_qm9_tokens)
-
-    if "gpspp_pcq" not in _TRANSFORMS:
-        register_graph_transform("gpspp_pcq", add_pcq_features)
-
-    if "unimol_all_h" not in _TRANSFORMS:
-        register_graph_transform("unimol_all_h", add_all_h)
-
-    if "unimol_no_h" not in _TRANSFORMS:
-        register_graph_transform("unimol_no_h", add_no_h)
-
-    if "trimnet_drug" not in _TRANSFORMS:
-        register_graph_transform("trimnet_drug", add_trimnet_drug)
-
-    if "trimnet_quantum" not in _TRANSFORMS:
-        register_graph_transform("trimnet_quantum", add_trimnet_quantum)
-
-    if "weave_deepchem" not in _TRANSFORMS:
-        register_graph_transform("weave_deepchem", add_deepchem_weave)
-
-    if "schnet_tf" not in _TRANSFORMS:
-        register_graph_transform("schnet_tf", add_schnet_tf)
-
-    if "ewald_ocp_inputs" not in _TRANSFORMS:
-        register_graph_transform("ewald_ocp_inputs", add_ewald_ocp_inputs)
-
-    if "infomax_ogb_131" not in _TRANSFORMS:
-        register_graph_transform("infomax_ogb_131", add_infomax_ogb)
-
-    if "hignn_46_10" not in _TRANSFORMS:
-        register_graph_transform("hignn_46_10", add_hignn_features)
-
-    if "resgat_41_10" not in _TRANSFORMS:
-        register_graph_transform("resgat_41_10", add_resgat_features)
-
-    if "drug_discovery_inputs" not in _TRANSFORMS:
-        register_graph_transform("drug_discovery_inputs", add_drug_discovery_inputs)
-
-    if "grover_descriptor_inputs" not in _TRANSFORMS:
-        register_graph_transform(
-            "grover_descriptor_inputs", partial(add_grover_features, descriptors=True)
-        )
-
-    if "molclr_source_inputs" not in _TRANSFORMS:
-        register_graph_transform("molclr_source_inputs", add_molclr_features)
-
-    for name, descriptors in (
-        ("cd_mvgnn_inputs", False),
-        ("cd_mvgnn_descriptor_inputs", True),
-    ):
-        if name not in _TRANSFORMS:
-            register_graph_transform(
-                name, partial(add_mvgnn_features, descriptors=descriptors)
-            )
-
-    for version in ("v1", "v2"):
-        name = f"chemprop_{version}_inputs"
-        if name not in _TRANSFORMS:
-            register_graph_transform(
-                name, partial(add_chemprop_features, version=version)
-            )
-    if "attentivefp_native_inputs" not in _TRANSFORMS:
-        register_graph_transform("attentivefp_native_inputs", add_attentivefp_features)
-
-    if "directed_edges" not in _TRANSFORMS:
-        register_graph_transform("directed_edges", add_reverse_edge_index)
-    if "ampnn_edge_types" not in _TRANSFORMS:
-        register_graph_transform("ampnn_edge_types", add_ampnn_edge_types)
-    if "coley_2017_features" not in _TRANSFORMS:
-        register_graph_transform("coley_2017_features", add_coley_2017_features)
-    if "mpnn_qm9_bonds" not in _TRANSFORMS:
-        register_graph_transform(
-            "mpnn_qm9_bonds", partial(add_mpnn_qm9, distance=False)
-        )
-    if "mpnn_qm9_distance_bins" not in _TRANSFORMS:
-        register_graph_transform(
-            "mpnn_qm9_distance_bins", partial(add_mpnn_qm9, distance=True)
-        )
-    if "mpnn_edge_types" not in _TRANSFORMS:
-        register_graph_transform("mpnn_edge_types", add_mpnn_edge_types)
-    if "mpnn_3d_distance_bins" not in _TRANSFORMS:
-        register_graph_transform(
-            "mpnn_3d_distance_bins", add_mpnn_3d_distance_bins_inputs
-        )
-    if "dimenet_tf_inputs" not in _TRANSFORMS:
-        register_graph_transform(
-            "dimenet_tf_inputs", partial(add_dimenet_inputs, source_order=True)
-        )
-    if "dimenet_inputs" not in _TRANSFORMS:
-        register_graph_transform("dimenet_inputs", add_dimenet_inputs)
-    for name, transform in DGT_TRANSFORMS.items():
+    builtins: dict[str, GraphTransform] = {
+        "graphmvp_simple": add_graphmvp_simple,
+        "graphmvp_ogb": add_graphmvp_ogb,
+        "molebert_native": add_molebert_native,
+        "pretrain_gnns_native": add_pretrain_gnns_native,
+        "himol_directed": add_himol_directed,
+        "himnet_native": add_himnet_source,
+        "fragnet_exp1s": add_exp1s,
+        "mat_native": add_mat_native,
+        "graphormer_pcq": add_token_paths,
+        "transformer_m_pcq": add_pcq_tokens,
+        "transformer_m_qm9h": add_qm9_tokens,
+        "gpspp_pcq": add_pcq_features,
+        "unimol_all_h": add_all_h,
+        "unimol_no_h": add_no_h,
+        "trimnet_drug": add_trimnet_drug,
+        "trimnet_quantum": add_trimnet_quantum,
+        "weave_deepchem": add_deepchem_weave,
+        "schnet_tf": add_schnet_tf,
+        "ewald_ocp_inputs": add_ewald_ocp_inputs,
+        "infomax_ogb_131": add_infomax_ogb,
+        "hignn_46_10": add_hignn_features,
+        "resgat_41_10": add_resgat_features,
+        "drug_discovery_inputs": add_drug_discovery_inputs,
+        "grover_descriptor_inputs": partial(add_grover_features, descriptors=True),
+        "molclr_source_inputs": add_molclr_features,
+        "cd_mvgnn_inputs": partial(add_mvgnn_features, descriptors=False),
+        "cd_mvgnn_descriptor_inputs": partial(add_mvgnn_features, descriptors=True),
+        "chemprop_v1_inputs": partial(add_chemprop_features, version="v1"),
+        "chemprop_v2_inputs": partial(add_chemprop_features, version="v2"),
+        "attentivefp_native_inputs": add_attentivefp_features,
+        "directed_edges": add_reverse_edge_index,
+        "ampnn_edge_types": add_ampnn_edge_types,
+        "coley_2017_features": add_coley_2017_features,
+        "mpnn_qm9_bonds": partial(add_mpnn_qm9, distance=False),
+        "mpnn_qm9_distance_bins": partial(add_mpnn_qm9, distance=True),
+        "mpnn_edge_types": add_mpnn_edge_types,
+        "mpnn_3d_distance_bins": add_mpnn_3d_distance_bins_inputs,
+        "dimenet_tf_inputs": partial(add_dimenet_inputs, source_order=True),
+        "dimenet_inputs": add_dimenet_inputs,
+        **DGT_TRANSFORMS,
+        "dgt_inputs": add_dgt_inputs,
+        "gemnet_t_inputs": add_gemnet_t_inputs,
+        "gemnet_q_inputs": add_gemnet_q_inputs,
+        "schnet_inputs": add_schnet_inputs,
+        "painn_inputs": add_painn_inputs,
+        "visnet_qm9": partial(add_visnet_inputs, qm9=True),
+        "visnet_inputs": add_visnet_inputs,
+        "eqgat_atom3d": partial(add_eqgat_inputs, atom3d=True),
+        "eqgat_inputs": add_eqgat_inputs,
+        "equiformer_qm9": partial(add_equiformer_inputs, qm9=True),
+        "equiformer_inputs": add_equiformer_inputs,
+        "hmgnn_inputs": add_hmgnn_inputs,
+        "gpspp_inputs": add_gpspp_inputs,
+        "graphormer_inputs": add_graphormer_inputs,
+        "grover_inputs": add_grover_inputs,
+        "brics_fragments": add_brics_fragments,
+        "himnet_inputs": add_himnet_inputs,
+        "himol_inputs": add_himol_inputs,
+        "fragnet_inputs": add_fragnet_inputs,
+        "potentialnet_inputs": add_potentialnet_inputs,
+        "potentialnet_dgl_complex": partial(
+            add_potentialnet_inputs, dgl_reference=True
+        ),
+        "transformer_m_inputs": add_transformer_m_inputs,
+        "unimol_inputs": add_unimol_inputs,
+        "weave_inputs": add_weave_inputs,
+        "egnn_qm9_inputs": add_egnn_qm9_inputs,
+        "egnn_inputs": add_egnn_inputs,
+        "mat_inputs": add_mat_inputs,
+        "mgcn_inputs": add_mgcn_inputs,
+        "mxmnet_release_inputs": partial(add_mxmnet_inputs, release=True),
+        "mxmnet_inputs": add_mxmnet_inputs,
+        "molebert_inputs": add_molebert_inputs,
+        "graphmvp_inputs": add_graphmvp_inputs,
+        "chemrl_gem_inputs": add_chemrl_gem_inputs,
+        "gem_compoundkit": partial(add_chemrl_gem_inputs, source_layout=True),
+        "neural_fingerprint_inputs": add_neural_fingerprint_inputs,
+        "kpgt_inputs": add_kpgt_inputs,
+        "kpgt_light": partial(add_kpgt_inputs, source_layout=True),
+        "three_d_infomax_inputs": add_three_d_infomax_inputs,
+        "spherenet_dig": partial(add_spherenet_inputs, dig=True),
+        "spherenet_inputs": add_spherenet_inputs,
+        "pretrain_gnns_inputs": add_pretrain_gnns_inputs,
+        "pvd_inputs": add_pvd_inputs,
+    }
+    for name, transform in builtins.items():
         if name not in _TRANSFORMS:
             register_graph_transform(name, transform)
-    if "dgt_inputs" not in _TRANSFORMS:
-        register_graph_transform("dgt_inputs", add_dgt_inputs)
-    if "gemnet_t_inputs" not in _TRANSFORMS:
-        register_graph_transform("gemnet_t_inputs", add_gemnet_t_inputs)
-    if "gemnet_q_inputs" not in _TRANSFORMS:
-        register_graph_transform("gemnet_q_inputs", add_gemnet_q_inputs)
-    if "schnet_inputs" not in _TRANSFORMS:
-        register_graph_transform("schnet_inputs", add_schnet_inputs)
-    if "painn_inputs" not in _TRANSFORMS:
-        register_graph_transform("painn_inputs", add_painn_inputs)
-    if "visnet_qm9" not in _TRANSFORMS:
-        register_graph_transform("visnet_qm9", partial(add_visnet_inputs, qm9=True))
-
-    if "visnet_inputs" not in _TRANSFORMS:
-        register_graph_transform("visnet_inputs", add_visnet_inputs)
-    if "eqgat_atom3d" not in _TRANSFORMS:
-        register_graph_transform("eqgat_atom3d", partial(add_eqgat_inputs, atom3d=True))
-
-    if "eqgat_inputs" not in _TRANSFORMS:
-        register_graph_transform("eqgat_inputs", add_eqgat_inputs)
-    if "equiformer_qm9" not in _TRANSFORMS:
-        register_graph_transform(
-            "equiformer_qm9", partial(add_equiformer_inputs, qm9=True)
-        )
-
-    if "equiformer_inputs" not in _TRANSFORMS:
-        register_graph_transform("equiformer_inputs", add_equiformer_inputs)
-    if "hmgnn_inputs" not in _TRANSFORMS:
-        register_graph_transform("hmgnn_inputs", add_hmgnn_inputs)
-    if "gpspp_inputs" not in _TRANSFORMS:
-        register_graph_transform("gpspp_inputs", add_gpspp_inputs)
-    if "graphormer_inputs" not in _TRANSFORMS:
-        register_graph_transform("graphormer_inputs", add_graphormer_inputs)
-    if "grover_inputs" not in _TRANSFORMS:
-        register_graph_transform("grover_inputs", add_grover_inputs)
-    if "brics_fragments" not in _TRANSFORMS:
-        register_graph_transform("brics_fragments", add_brics_fragments)
-    if "himnet_inputs" not in _TRANSFORMS:
-        register_graph_transform("himnet_inputs", add_himnet_inputs)
-    if "himol_inputs" not in _TRANSFORMS:
-        register_graph_transform("himol_inputs", add_himol_inputs)
-    if "fragnet_inputs" not in _TRANSFORMS:
-        register_graph_transform("fragnet_inputs", add_fragnet_inputs)
-    if "potentialnet_inputs" not in _TRANSFORMS:
-        register_graph_transform("potentialnet_inputs", add_potentialnet_inputs)
-    if "potentialnet_dgl_complex" not in _TRANSFORMS:
-        register_graph_transform(
-            "potentialnet_dgl_complex",
-            partial(add_potentialnet_inputs, dgl_reference=True),
-        )
-    if "transformer_m_inputs" not in _TRANSFORMS:
-        register_graph_transform("transformer_m_inputs", add_transformer_m_inputs)
-    if "unimol_inputs" not in _TRANSFORMS:
-        register_graph_transform("unimol_inputs", add_unimol_inputs)
-    if "weave_inputs" not in _TRANSFORMS:
-        register_graph_transform("weave_inputs", add_weave_inputs)
-    if "egnn_qm9_inputs" not in _TRANSFORMS:
-        register_graph_transform("egnn_qm9_inputs", add_egnn_qm9_inputs)
-    if "egnn_inputs" not in _TRANSFORMS:
-        register_graph_transform("egnn_inputs", add_egnn_inputs)
-    if "mat_inputs" not in _TRANSFORMS:
-        register_graph_transform("mat_inputs", add_mat_inputs)
-    if "mgcn_inputs" not in _TRANSFORMS:
-        register_graph_transform("mgcn_inputs", add_mgcn_inputs)
-    if "mxmnet_release_inputs" not in _TRANSFORMS:
-        register_graph_transform(
-            "mxmnet_release_inputs", partial(add_mxmnet_inputs, release=True)
-        )
-    if "mxmnet_inputs" not in _TRANSFORMS:
-        register_graph_transform("mxmnet_inputs", add_mxmnet_inputs)
-    if "molebert_inputs" not in _TRANSFORMS:
-        register_graph_transform("molebert_inputs", add_molebert_inputs)
-    if "graphmvp_inputs" not in _TRANSFORMS:
-        register_graph_transform("graphmvp_inputs", add_graphmvp_inputs)
-    if "chemrl_gem_inputs" not in _TRANSFORMS:
-        register_graph_transform("chemrl_gem_inputs", add_chemrl_gem_inputs)
-    if "gem_compoundkit" not in _TRANSFORMS:
-        register_graph_transform(
-            "gem_compoundkit", partial(add_chemrl_gem_inputs, source_layout=True)
-        )
-    if "neural_fingerprint_inputs" not in _TRANSFORMS:
-        register_graph_transform(
-            "neural_fingerprint_inputs", add_neural_fingerprint_inputs
-        )
-    if "kpgt_inputs" not in _TRANSFORMS:
-        register_graph_transform("kpgt_inputs", add_kpgt_inputs)
-    if "kpgt_light" not in _TRANSFORMS:
-        register_graph_transform(
-            "kpgt_light", partial(add_kpgt_inputs, source_layout=True)
-        )
-    if "three_d_infomax_inputs" not in _TRANSFORMS:
-        register_graph_transform("three_d_infomax_inputs", add_three_d_infomax_inputs)
-    if "spherenet_dig" not in _TRANSFORMS:
-        register_graph_transform(
-            "spherenet_dig", partial(add_spherenet_inputs, dig=True)
-        )
-
-    if "spherenet_inputs" not in _TRANSFORMS:
-        register_graph_transform("spherenet_inputs", add_spherenet_inputs)
-    if "pretrain_gnns_inputs" not in _TRANSFORMS:
-        register_graph_transform("pretrain_gnns_inputs", add_pretrain_gnns_inputs)
-    if "pvd_inputs" not in _TRANSFORMS:
-        register_graph_transform("pvd_inputs", add_pvd_inputs)
 
 
 def get_graph_transform(name: str | None) -> GraphTransform | None:

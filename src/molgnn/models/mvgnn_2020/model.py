@@ -1,60 +1,145 @@
-"""MV-GNNcross 2020 molecular property predictor.
-
-Architecture-only port of the cross-dependent variant of Multi-View Graph
-Neural Networks for Molecular Property Prediction (Ma et al., 2020;
-arXiv:2005.13607). The model simultaneously maintains per-atom and per-bond
-hidden states and lets each view read the other's hidden states at every
-message-passing hop, then ensembles two MLP heads after a shared self-
-attentive readout.
-
-Disagreement loss (paper Section 3.4) is a training-time auxiliary that
-stabilises the two-view training; it is not part of ``forward`` and so is not
-implemented here — the shared experiment runner in this lab only consumes a
-single per-graph prediction tensor.
-"""
+"""MV-GNNcross (Ma et al., 2020, arXiv:2005.13607)."""
 
 from __future__ import annotations
 
 import torch
 from torch import Tensor, nn
 from torch_geometric.data import Batch
-from torch_geometric.utils import scatter
+from torch_geometric.utils import scatter, to_dense_batch
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
-from .layers import MVGNNCrossHop, SelfAttentionReadout, compute_reverse_edge_index
+from ..contracts import molecular_batch, positive_int
 
-# Module-level constant — keeps the construction graph deterministic and easy to
-# inspect from outside the class.
 _VALID_ENSEMBLE_MODES = ("mean", "sum", "max")
 
 
+def compute_reverse_edge_index(edge_index: Tensor) -> Tensor:
+    """Match directed bonds to their reverse, even when edges are shuffled."""
+
+    source, target = edge_index
+    if not source.numel():
+        return source
+
+    # Sort both directions by the same pair key without a dense atom-by-atom lookup.
+    width = edge_index.max() + 1
+    keys, order = (source * width + target).sort(stable=True)
+    reversed_keys, reversed_order = (target * width + source).sort(stable=True)
+    if not torch.equal(keys, reversed_keys):
+        raise ValueError("edge_index must store both directions of every bond")
+    reverse = torch.empty_like(order)
+    reverse[order] = reversed_order
+    return reverse
+
+
+class SelfAttentionReadout(nn.Module):
+    """Per-molecule attention shared across atom and bond views (Eq. 8)."""
+
+    def __init__(
+        self,
+        hidden_dim: int,
+        attn_hidden: int,
+        attn_heads: int,
+    ) -> None:
+        super().__init__()
+        self.hidden_dim = hidden_dim
+        self.attn_hidden = attn_hidden
+        self.attn_heads = attn_heads
+
+        self.W_att1 = nn.Parameter(torch.empty(attn_hidden, hidden_dim))
+        self.W_att2 = nn.Parameter(torch.empty(attn_heads, attn_hidden))
+        nn.init.xavier_normal_(self.W_att1)
+        nn.init.xavier_normal_(self.W_att2)
+
+    def forward(self, h: Tensor, graph_batch: Tensor, num_graphs: int) -> Tensor:
+
+        h_dense, mask = to_dense_batch(h, graph_batch)
+        scores = torch.matmul(self.W_att1, h_dense.transpose(1, 2))
+        scores = torch.tanh(scores)
+        attn_logits = torch.matmul(self.W_att2, scores)
+        attn_logits = attn_logits.masked_fill(~mask.unsqueeze(1), -1.0e9)
+        attn = torch.softmax(attn_logits, dim=-1)
+        graph_embed = torch.einsum("brn,bnd->brd", attn, h_dense)
+        return graph_embed.reshape(num_graphs, self.attn_heads * self.hidden_dim)
+
+
+class MVGNNCrossHop(nn.Module):
+    """Update atoms first, then use their new states for the bond update (Eq. 9)."""
+
+    def __init__(
+        self,
+        hidden_dim: int,
+        atom_dim: int,
+        bond_dim: int,
+        dropout: float = 0.0,
+    ) -> None:
+        super().__init__()
+
+        self.hidden_dim = hidden_dim
+        self.dropout_p = float(dropout)
+
+        self.W_node = nn.Linear(2 * hidden_dim + bond_dim, hidden_dim, bias=True)
+        self.W_edge = nn.Linear(2 * hidden_dim + atom_dim, hidden_dim, bias=True)
+        self.act = nn.ReLU()
+        self.dropout_layer = (
+            nn.Dropout(p=self.dropout_p) if self.dropout_p > 0 else nn.Identity()
+        )
+
+    def forward(
+        self,
+        atom_h: Tensor,
+        bond_h: Tensor,
+        atom_input: Tensor,
+        bond_input: Tensor,
+        x: Tensor,
+        edge_index: Tensor,
+        edge_attr: Tensor,
+        reverse_edge_index: Tensor,
+    ) -> tuple[Tensor, Tensor]:
+
+        src, dst = edge_index
+        num_atoms = atom_h.shape[0]
+
+        atom_nei_per_atom = scatter(
+            atom_h[src], dst, dim=0, dim_size=num_atoms, reduce="sum"
+        )
+        # MPNPlusEncoder aggregates bonds incoming to the source atom.
+        bond_nei_per_atom = scatter(
+            bond_h, dst, dim=0, dim_size=num_atoms, reduce="sum"
+        )
+        bond_e_per_atom = scatter(
+            edge_attr, dst, dim=0, dim_size=num_atoms, reduce="sum"
+        )
+        atom_nei_fea = scatter(x[src], dst, dim=0, dim_size=num_atoms, reduce="sum")
+
+        node_input = torch.cat(
+            (atom_nei_per_atom, bond_nei_per_atom, bond_e_per_atom),
+            dim=-1,
+        )
+        atom_msg = self.W_node(node_input)
+        atom_h_new = self.dropout_layer(self.act(atom_input + atom_msg))
+
+        # Use the updated atom states for both the sum and destination subtraction.
+        atom_nei_per_atom_new = scatter(
+            atom_h_new[src], dst, dim=0, dim_size=num_atoms, reduce="sum"
+        )
+
+        # Exclude the reverse bond and its source atom to prevent backtracking.
+        bond_nei_excluded = bond_nei_per_atom[src] - bond_h[reverse_edge_index]
+        atom_nei_excluded = atom_nei_per_atom_new[src] - atom_h_new[dst]
+        atom_nei_fea_excluded = atom_nei_fea[src] - x[dst]
+
+        edge_input = torch.cat(
+            (bond_nei_excluded, atom_nei_excluded, atom_nei_fea_excluded),
+            dim=-1,
+        )
+        bond_msg = self.W_edge(edge_input)
+        bond_h_new = self.dropout_layer(self.act(bond_input + bond_msg))
+
+        return atom_h_new, bond_h_new
+
+
 class MVGNNcross(BaseMolecularModel):
-    r"""Multi-View GNN with cross-dependent message passing (MV-GNNcross).
-
-    Two parallel views are maintained at every layer: the node-central view
-    tracks per-atom states and the edge-central view tracks per-bond states.
-    At each hop the node aggregation includes the latest bond hidden states and
-    the bond aggregation includes the latest atom hidden states, so the two
-    information streams meet every layer (Section 3.5). After ``depth`` hops a
-    shared self-attentive readout (Section 3.3) produces one graph-level
-    embedding per view, two MLP heads produce the per-view predictions, and
-    the final output is the ensemble of the two.
-
-    The canonical 153/14 featuriser is used as-is. No additional graph
-    transform is required.
-
-    Notes on faithfulness:
-
-    * The upstream's ``MPNPlusEncoder`` shares its ``W_node`` and ``W_edge``
-      across hops; this model reuses a single :class:`MVGNNCrossHop` instance
-      inside the ``depth - 1`` loop to reproduce that.
-    * The upstream's bond aggregation sums only the bonds *incoming* to the
-      source atom (``a2b`` in upstream parlance) and excludes the reverse
-      bond. This is a narrower line-graph convention than the paper's
-      Equation 9 suggests (``sum_{u in N_v \ w} h_vu`` over outgoing bonds),
-      but it is what the upstream code actually implements.
-    """
+    """Share hop weights across depth and ensemble the two readout heads."""
 
     required_batch_fields = ("x", "edge_index", "edge_attr", "batch")
 
@@ -81,7 +166,7 @@ class MVGNNcross(BaseMolecularModel):
             (attn_hidden, "attn_hidden"),
             (attn_heads, "attn_heads"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if not 0 <= dropout < 1:
             raise ValueError("dropout must be in [0, 1)")
         if ensemble not in _VALID_ENSEMBLE_MODES:
@@ -89,8 +174,6 @@ class MVGNNcross(BaseMolecularModel):
                 f"ensemble must be one of {_VALID_ENSEMBLE_MODES}; got {ensemble!r}"
             )
 
-        # Per-task injected dimensions — never let YAML override these (the
-        # registry raises ``RegistryError`` if a YAML parameter shadows them).
         self.atom_dim = atom_dim
         self.bond_dim = bond_dim
         self.num_targets = num_targets
@@ -101,37 +184,19 @@ class MVGNNcross(BaseMolecularModel):
         self.dropout_p = float(dropout)
         self.ensemble = ensemble
 
-        # Input projections mirror the upstream's ``W_nin`` and ``W_ein``.
         self.W_atom_in = nn.Linear(atom_dim, hidden_dim)
         self.W_bond_in = nn.Linear(bond_dim, hidden_dim)
-        # Output projections aggregate the final states back to per-atom tensors
-        # by summing neighbours (same ``a2a``/``a2b`` aggregations used in the
-        # hops) and concatenating with the raw atom features, matching the
-        # upstream ``aggreate_to_atom_fea`` step in ``MPNPlusEncoder``.
         self.W_atom_out = nn.Linear(atom_dim + hidden_dim, hidden_dim)
         self.W_bond_out = nn.Linear(atom_dim + hidden_dim, hidden_dim)
         self.act = nn.ReLU()
-        # Single dropout module applied after every hop and after the output
-        # projection, mirroring the upstream's single ``dropout_layer``.
         self.dropout_layer = (
             nn.Dropout(p=self.dropout_p) if self.dropout_p > 0 else nn.Identity()
         )
 
-        # ``depth - 1`` hops are evaluated on the same module so the W_node
-        # and W_edge parameters are shared across hops (matches the upstream
-        # ``for depth in range(self.depth - 1)`` loop in
-        # ``MPNPlusEncoder.forward``).
         self.hop = MVGNNCrossHop(hidden_dim, atom_dim, bond_dim, self.dropout_p)
 
-        # Shared self-attention readout — W_att1 and W_att2 are shared by
-        # construction (single ``SelfAttentionReadout`` instance used twice).
         self.readout = SelfAttentionReadout(hidden_dim, attn_hidden, attn_heads)
         head_in = attn_heads * hidden_dim
-        # Two parallel MLP heads mirror the paper's "two MLPs" producing the
-        # per-view predictions that are then ensembled. Each head is a 2-layer
-        # MLP with a ReLU after the first linear; the upstream applies no
-        # additional dropout here and the final linear returns raw logits for
-        # ``bce_with_logits``.
         self.head_node = nn.Sequential(
             nn.Linear(head_in, hidden_dim),
             nn.ReLU(),
@@ -144,18 +209,19 @@ class MVGNNcross(BaseMolecularModel):
         )
 
     def forward(self, batch: Batch) -> Tensor:
-        """Return raw regression values or binary classification logits."""
 
-        x, edge_index, edge_attr, graph_batch, num_graphs = self._validate_batch(batch)
+        x, edge_index, edge_attr, graph_batch, num_graphs = molecular_batch(
+            batch, self.atom_dim, self.bond_dim
+        )
         reverse_edge_index = compute_reverse_edge_index(edge_index)
 
-        # Input projections; the activations seed the per-hop residual.
+        # Each residual starts from the input projection, even at later hops.
         atom_input = self.W_atom_in(x)
         bond_input = self.W_bond_in(edge_attr)
         atom_h = self.act(atom_input)
         bond_h = self.act(bond_input)
 
-        for _ in range(max(self.depth - 1, 0)):
+        for _ in range(self.depth - 1):
             atom_h, bond_h = self.hop(
                 atom_h,
                 bond_h,
@@ -167,13 +233,6 @@ class MVGNNcross(BaseMolecularModel):
                 reverse_edge_index,
             )
 
-        # Output projection: aggregate neighbours per atom (same scatter pattern
-        # as the hops) and concatenate the raw atom features, then apply
-        # W_*out and (per the upstream ``aggreate_to_atom_fea``) dropout.
-        # The bond view also ends in atom-space (upstream does the same so the
-        # shared readout can consume both embeddings with identical shape).
-        # Match the upstream ``a2b`` aggregation: bonds incoming to atom v,
-        # i.e. ``scatter`` over ``edge_index[1]`` (the destination index).
         atom_out_nei = scatter(
             atom_h[edge_index[0]],
             edge_index[1],
@@ -195,83 +254,16 @@ class MVGNNcross(BaseMolecularModel):
             self.act(self.W_bond_out(torch.cat((x, bond_out_nei), dim=-1)))
         )
 
-        # Shared self-attentive readout produces per-view graph embeddings of
-        # shape ``[num_graphs, attn_heads * hidden_dim]``.
         graph_atom = self.readout(atom_out, graph_batch, num_graphs)
         graph_edge = self.readout(bond_out, graph_batch, num_graphs)
 
-        # Two MLP heads (one per view), then ensemble.
         pred_atom = self.head_node(graph_atom)
         pred_edge = self.head_edge(graph_edge)
         if self.ensemble == "mean":
             return 0.5 * (pred_atom + pred_edge)
         if self.ensemble == "sum":
             return pred_atom + pred_edge
-        # ``max`` is provided for parity with the paper's "ensemble" wording;
-        # predictions are logits so this is the elementwise max (rarely used).
         return torch.maximum(pred_atom, pred_edge)
-
-    def _validate_batch(
-        self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        """Validate tensors, fetch them, and return canonical inputs."""
-
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
-        x, edge_index, edge_attr, graph_batch = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(graph_batch, Tensor)
-
-        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(
-                f"batch.x must have shape [N, {self.atom_dim}] with N >= 1"
-            )
-        if x.dtype != torch.float32 or not torch.isfinite(x).all():
-            raise ValueError("batch.x must contain finite torch.float32 values")
-        if (
-            edge_index.ndim != 2
-            or edge_index.shape[0] != 2
-            or edge_index.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.edge_index must have shape [2, E] and dtype torch.long"
-            )
-        if edge_attr.shape != (edge_index.shape[1], self.bond_dim):
-            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
-        if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError("batch.edge_attr must contain finite torch.float32 values")
-        if edge_index.shape[1] and (
-            edge_index.min().item() < 0 or edge_index.max().item() >= x.shape[0]
-        ):
-            raise ValueError("batch.edge_index contains an invalid node index")
-        if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
-            raise ValueError("batch.batch must have shape [N] and dtype torch.long")
-        if any(
-            value.device != x.device for value in (edge_index, edge_attr, graph_batch)
-        ):
-            raise ValueError("all MVGNNcross batch tensors must be on the same device")
-
-        # The canonical graph layout stores both directions of each bond with
-        # no self-loops, matching the upstream's ``a2b``/``b2a``/``b2revb``
-        # conventions (Section 3.5 + the ``mol2graph`` construction in dglt).
-        num_graphs = validate_batched_molecular_graph(
-            edge_index,
-            graph_batch,
-            num_nodes=x.shape[0],
-            device=x.device,
-            edge_field="edge_index",
-            forbid_self_loops=True,
-        )
-        return x, edge_index, edge_attr, graph_batch, num_graphs
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["MVGNNcross"]

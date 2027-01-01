@@ -15,7 +15,7 @@ from ...transforms.native_features import native_graph
 from ..base import BaseMolecularModel
 from ..contracts import validate_batched_molecular_graph
 from .layers import EncoderLayer, MoleculeMultiHeadAttention, PositionwiseFeedForward
-from .model import Embeddings, Generator, _MoleculeTransformerEncoder
+from .model import Embeddings, Generator, _MoleculeTransformerEncoder, mat_relations
 
 _FILES = {
     "src/transformer.py": "865a2c3766f20b10714553a348e86c3bd135496518ffdde280a66e5c5dea0920",
@@ -73,14 +73,7 @@ def mat_matrices(batch: Batch) -> tuple[Tensor, Tensor, Tensor, Tensor]:
     features[:, 0, 0] = 1
     mask = F.pad(valid, (1, 0), value=True)
     adjacency = to_dense_adj(batch.edge_index, batch.batch, max_num_nodes=real.size(1))
-    adjacency = F.pad(adjacency + torch.diag_embed(valid.float()), (1, 0, 1, 0))
-    distance = torch.cdist(
-        coordinates, coordinates, compute_mode="donot_use_mm_for_euclid_dist"
-    )
-    distance = F.pad(distance, (1, 0, 1, 0), value=1e6)
-    # Source collation pads with zeros before masking keys, including rows of padded queries.
-    distance = distance.masked_fill(~mask[:, :, None], 0.0)
-    distance = distance.masked_fill(~mask[:, None, :], torch.inf)
+    adjacency, distance = mat_relations(adjacency, coordinates, mask)
     return features, mask, adjacency, distance
 
 
@@ -164,7 +157,7 @@ class SourceMAT(BaseMolecularModel):
     def encode(
         self, features: Tensor, mask: Tensor, adjacency: Tensor, distances: Tensor
     ) -> Tensor:
-        embedded = self.src_embed.dropout(self.src_embed.lut(features))
+        embedded = self.src_embed(features)
         return self.encoder(embedded, adjacency, distances, mask)
 
     def forward(self, batch: Batch) -> Tensor:

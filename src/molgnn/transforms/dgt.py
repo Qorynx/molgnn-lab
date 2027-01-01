@@ -1,22 +1,7 @@
-"""DGT (Dual Graph Transformer) model-local topology transform.
+"""Dual Graph Transformer topology (Liu et al., Nature Communications 2026).
 
-Liu et al., *Enhancing molecular property prediction of transformer models
-with dual graph representation*, Nature Communications 2026.
-
-The transform derives, from the shared 2-D canonical graph, everything the
-DGT model needs beyond ``x`` / ``edge_index`` / ``edge_attr``:
-
-- the line graph (bond graph) whose nodes are the undirected chemical bonds
-  and whose edges connect bonds sharing an atom;
-- shortest-path-distance (SPDE) sparse indices for both the atom graph and the
-  bond graph;
-- random-walk structural encodings (RWSE): flattened all-pairs landing
-  probabilities ``[N*N, K]`` / ``[M*M, K]`` (``P^k[i, j]``, row-major per
-  graph) for both graphs, matching the official ``rw_landing_all``.
-
-Dense attention bias tensors are deliberately *not* stored here: they contain
-learnable embeddings and are built inside ``DGTEmbedder.forward()``.
-"""
+Build shortest paths and row-major random-walk probabilities on the atom
+graph and its line graph of undirected bonds."""
 
 from __future__ import annotations
 
@@ -24,7 +9,7 @@ import torch
 from torch import Tensor
 from torch_geometric.utils import dense_to_sparse, to_dense_adj
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from .base import TransformError
 
 
@@ -48,7 +33,7 @@ def add_dgt_inputs(
 ) -> DGTData:
     """Attach DGT's line-graph, SPDE and RWSE fields to one unbatched sample."""
 
-    sample = _sample_id(data)
+    sample = sample_id_of(data)
     if getattr(data, "batch", None) is not None:
         raise TransformError(
             f"sample {sample} is already batched; DGT inputs must be derived "
@@ -177,14 +162,7 @@ def _shortest_paths(
 def pairwise_random_walk_landing_probs(
     edge_index: Tensor, *, num_nodes: int, steps: int
 ) -> Tensor:
-    """Return flattened all-pairs RWSE ``[num_nodes * num_nodes, steps]``.
-
-    With ``P = D^{-1} A`` the entry at flat row ``i * num_nodes + j`` and
-    column ``k`` is exactly ``(P^k)[i, j]`` — the same quantity as
-    ``rw_landing_all`` from the official ``get_rw_landing_probs``.  Rows use
-    row-major ``(i, j)`` order so a per-graph block reshapes back to
-    ``[N, N, K]`` without extra bookkeeping.
-    """
+    """Stack P^k[i, j] for all ordered pairs in row-major order."""
 
     if num_nodes == 0:
         return torch.empty((0, steps), dtype=torch.float32, device=edge_index.device)
@@ -208,13 +186,6 @@ def pairwise_random_walk_landing_probs(
         columns.append(power.reshape(num_nodes * num_nodes, 1))
         power = power @ transition
     return torch.cat(columns, dim=-1).float()
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.reshape(-1)[0].item())
-    return "<unknown>"
 
 
 __all__ = ["DGTData", "add_dgt_inputs", "pairwise_random_walk_landing_probs"]

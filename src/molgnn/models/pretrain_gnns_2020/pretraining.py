@@ -1,14 +1,4 @@
-"""Supervised graph-level pretraining stage for Pretrain-GNNs.
-
-Replicates ``OFFICIAL CODE chem/pretrain_supervised.py``: the node-level
-encoder is continued on ChEMBL's 1310 binary assays with labels in
-``{-1, 0, +1}`` where ``0`` means missing. The loss is masked BCE-with-logits
-divided by the number of valid labels. Only the encoder is exported after
-pretraining; the 1310-task head stays behind.
-
-Stages run strictly sequentially (node-level objective first, supervised
-second); combining losses is deliberately not provided.
-"""
+"""Node pretraining followed by graph supervision as in chem/pretrain_supervised.py."""
 
 from __future__ import annotations
 
@@ -99,15 +89,7 @@ def _summarize(outputs: dict[str, object]) -> dict[str, object]:
 
 
 class PretrainingLifecycle(nn.Module):
-    """Runs the three official pretraining stages on prepared batches.
-
-    Owns the main GIN encoder plus stage-local modules discarded after
-    pretraining: attribute-masking linear heads, an auxiliary context GNN,
-    and the supervised 1310-task head.  Only the main encoder is exported.
-
-    Stages are sequential: a node-level objective (Attribute Masking or
-    Context Prediction) must run before the supervised stage.
-    """
+    """Share a GIN encoder across node and graph stages, with separate stage heads."""
 
     NODE_LEVEL_STAGES = ("masking", "contextpred")
     chirality_vocab = RUNTIME_CHIRALITY_TAG
@@ -243,13 +225,7 @@ class PretrainingLifecycle(nn.Module):
         *,
         step: bool = True,
     ) -> dict[str, object]:
-        """One Attribute Masking optimizer step.
-
-        With ``step=True`` the standard ``zero_grad -> backward -> step``
-        cycle runs; with ``step=False`` gradients stay populated for
-        inspection.  Returns a dict of scalar losses.  Raises if the stage is
-        already past the node-level phase.
-        """
+        """Compute masking losses and optionally step the node-stage optimizer."""
         self._validate_node_level("masking")
         if step:
             self._zero_grads(optimizers)
@@ -351,13 +327,7 @@ class PretrainingLifecycle(nn.Module):
         variant: str | None = None,
         checkpoint_path: str | None = None,
     ) -> dict[str, object]:
-        """Load a pretrained checkpoint into the main encoder.
-
-        Accepts a named ``variant`` or an explicit ``checkpoint_path``.
-        Raises when both are provided or when loading fails.  The returned
-        metadata (variant, checksum, chirality adaptation) is recorded in the
-        lifecycle.
-        """
+        """Load the selected variant or checkpoint and record its checksum and adaptations."""
         from .checkpoint import load_pretrained_encoder
 
         if self._stage is not None:

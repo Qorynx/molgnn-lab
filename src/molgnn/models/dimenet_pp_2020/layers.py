@@ -6,10 +6,9 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.utils import scatter
 
+from ..contracts import nonnegative_int, positive_int
 from ..dimenet_2020.layers import (
     ResidualLayer,
-    _nonnegative_int,
-    _positive_int,
     _validate_features,
     _validate_hidden,
     _validate_triplet_indices,
@@ -45,9 +44,9 @@ class InteractionPPBlock(nn.Module):
             (num_spherical, "num_spherical"),
             (num_radial, "num_radial"),
         ):
-            _positive_int(value, name)
-        _nonnegative_int(num_before_skip, "num_before_skip")
-        _nonnegative_int(num_after_skip, "num_after_skip")
+            positive_int(value, name)
+        nonnegative_int(num_before_skip, "num_before_skip")
+        nonnegative_int(num_after_skip, "num_after_skip")
 
         self.hidden_dim = hidden_dim
         self.interaction_dim = interaction_dim
@@ -178,8 +177,8 @@ class OutputPPBlock(nn.Module):
             (output_dim, "output_dim"),
             (num_targets, "num_targets"),
         ):
-            _positive_int(value, name)
-        _nonnegative_int(num_dense_output, "num_dense_output")
+            positive_int(value, name)
+        nonnegative_int(num_dense_output, "num_dense_output")
         if output_initializer not in {"zeros", "glorot_orthogonal"}:
             raise ValueError(
                 "output_initializer must be 'zeros' or 'glorot_orthogonal'"
@@ -231,7 +230,7 @@ class OutputPPBlock(nn.Module):
             raise ValueError("target must have shape [E] and dtype torch.long")
         if target.device != messages.device:
             raise ValueError("target and messages must share a device")
-        _positive_int(num_nodes, "num_nodes")
+        positive_int(num_nodes, "num_nodes")
         if target.numel() and (target.min() < 0 or target.max() >= num_nodes):
             raise ValueError("target contains a node index outside [0, num_nodes)")
 

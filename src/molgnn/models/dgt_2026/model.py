@@ -45,8 +45,7 @@ class DGTEmbedder(nn.Module):
             nn.Mish(),
             nn.Linear(dim_h, dim_h),
         )
-        # SPD lengths are shifted by 1; index 0 is the self-connection and the
-        # non-connected bucket is never used, so the vocabulary is +2 wide.
+        # The shifted SPD vocabulary reserves two extra slots.
         self.spde_encoder = nn.Embedding(spd_max_length + 2, dim_h)
         self.e2e_spde_encoder = nn.Embedding(spd_max_length + 2, dim_h)
         self.rwse_encoder = nn.Linear(rwse_steps, dim_h)
@@ -55,21 +54,14 @@ class DGTEmbedder(nn.Module):
         self.rwse_steps = rwse_steps
 
     def forward(self, batch):
-        # Project raw features to dim_h.
         h_n = self.atom_proj(batch.x)  # [N, dim_h]
         undirected_mask = batch.edge_index[0] < batch.edge_index[1]
         undirected = batch.edge_index[:, undirected_mask]
         h_e = self.bond_proj(batch.edge_attr[undirected_mask])  # [M', dim_h]
 
-        # NodeEdgeEncoder fusion.
-        # bond_fused[e] = edge_mlp(cat(bond_feat[e], x[i] + x[j]))
         fused_e = self.edge_mlp(
             torch.cat([h_e, h_n[undirected[0]] + h_n[undirected[1]]], dim=-1)
         )
-        # atom_fused[i] = node_mlp(cat(x[i], sum_{j->i} bond_feat[j->i]))
-        # Both bond directions exist in the canonical graph, so scattering the
-        # full directed bond projections by the target atom is symmetric and
-        # permutation-equivariant.
         atom_bond_sum = scatter(
             self.bond_proj(batch.edge_attr),
             batch.edge_index[1],
@@ -116,11 +108,9 @@ class DGTEmbedder(nn.Module):
     def _build_attn_biases(self, batch) -> None:
         num_graphs = int(batch.batch.max()) + 1
 
-        # Atom graph
         _, mask = to_dense_batch(batch.x, batch.batch)  # [B, N_max]
         num_nodes = int(mask.shape[1])
-        # The transform stores SPDE up to length 8 and RWSE up to 16 steps
-        # (paper defaults); clamp/truncate to this model's chosen budget.
+        # Slice the precomputed paths and walk probabilities to the requested budget.
         spd_lengths = batch.dgt_spd_lengths.clamp(max=self.spd_max_length) + 1
         spd_index, spd_lengths = add_self_loops(
             batch.dgt_spd_index,
@@ -132,7 +122,6 @@ class DGTEmbedder(nn.Module):
         spd_dense = to_dense_adj(
             spd_index, batch=batch.batch, edge_attr=spd_emb
         )  # [B, N_max, N_max, dim_h]
-        # True pairwise RWSE: bias[b, i, j] = Linear(P^k[b, i, j]).
         pairwise_rwse = self.dense_pairwise_rwse(
             batch.dgt_rwse[:, : self.rwse_steps], batch.batch, num_graphs, num_nodes
         )
@@ -144,7 +133,6 @@ class DGTEmbedder(nn.Module):
         batch.mask = mask
         batch.attn_mask = attn_mask
 
-        # Bond graph
         _, e_mask = to_dense_batch(batch.e, batch.dgt_e_batch, batch_size=num_graphs)
         e_num_nodes = int(e_mask.shape[1])
         e2e_spd_lengths = batch.dgt_e2e_spd_lengths.clamp(max=self.spd_max_length) + 1
@@ -158,7 +146,6 @@ class DGTEmbedder(nn.Module):
         e2e_spd_dense = to_dense_adj(
             e2e_spd_index, batch=batch.dgt_e_batch, edge_attr=e2e_spd_emb
         )
-        # True pairwise RWSE on the bond graph as well.
         e2e_pairwise_rwse = self.dense_pairwise_rwse(
             batch.dgt_e2e_rwse[:, : self.rwse_steps],
             batch.dgt_e_batch,
@@ -329,8 +316,7 @@ class DGT2026(BaseMolecularModel):
         if batch.edge_index.shape[0] != 2:
             raise ValueError("batch.edge_index must have shape [2, E]")
 
-        # The embedder writes node/bond embeddings and dense biases onto the
-        # batch; work on a clone so repeated calls with the same batch are safe.
+        # The embedder writes dense biases onto its input.
         batch = batch.clone()
         batch = self.embedder(batch)
         for layer in self.layers:

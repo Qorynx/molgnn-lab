@@ -1,13 +1,4 @@
-"""GraphMVP's model-local categorical 2-D views.
-
-The legacy implementation used integer atom / bond tables instead of the
-project's canonical one-hot tensors.  This transform keeps that view explicit
-and leaves the shared molecular features untouched.  The ``ogb_full`` view is
-the dependency-free equivalent of the feature vector consumed by OGB's
-``AtomEncoder`` / ``BondEncoder`` in the regression source tree; the mapping
-lives in the neutral :mod:`molgnn.transforms.ogb_categorical` helper so the
-3D Infomax transform can share the exact same verified logic.
-"""
+"""GraphMVP simple and OGB categorical features for the same 2D graph."""
 
 from __future__ import annotations
 
@@ -25,14 +16,8 @@ def add_graphmvp_inputs(data: MolecularData) -> MolecularData:
 
     if not isinstance(data, MolecularData):
         raise TransformError("GraphMVP transform requires MolecularData")
-    transformed = data.clone()
-    try:
-        # The simple profile matches the atom/bond contract from the
-        # classification source.  Reusing the proven stereo alignment keeps
-        # explicit-H QM9 graphs safe while exposing GraphMVP-owned names.
-        transformed = add_molebert_inputs(transformed)
-    except (TransformError, ValueError) as exc:
-        raise TransformError(str(exc)) from exc
+    # Match the simple profile's stereo alignment on explicit-H graphs.
+    transformed = add_molebert_inputs(data.clone())
     transformed.graphmvp_simple_atom_attr = transformed.molebert_atom_attr.clone()
     transformed.graphmvp_simple_bond_attr = transformed.molebert_bond_attr.clone()
     transformed.graphmvp_ogb_atom_attr = categorical_atom_attrs_from_canonical(

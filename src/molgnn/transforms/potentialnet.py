@@ -1,19 +1,13 @@
-"""2D/3D typed graph derivation for the unified PotentialNet contract.
-
-The transform always derives the covalent branch.  When a sample carries
-valid 3D coordinates it additionally derives the spatial branch; otherwise it
-marks the sample as bond-only and PotentialNet bypasses Stage 2.  It never
-creates coordinates or a covalent-only substitute for the spatial stage.
-"""
+"""PotentialNet typed covalent edges and optional spatial edges."""
 
 from __future__ import annotations
 
 import torch
 from torch import Tensor
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from ..featurizer import BOND_TYPE_VOCAB, CANONICAL_FEATURE_SCHEMA_V1
-from .base import TransformError
+from .base import TransformError, graph_tensors
 
 POTENTIALNET_BOND_EDGE_TYPE_COUNT = 5
 POTENTIALNET_DISTANCE_BINS = (1.5, 2.5, 3.5, 4.5)
@@ -27,23 +21,10 @@ POTENTIALNET_USE_SPATIAL_FIELD = "potentialnet_use_spatial"
 def add_potentialnet_inputs(
     data: MolecularData, *, dgl_reference: bool = False
 ) -> MolecularData:
-    """Attach the 2D/3D PotentialNet view to one unbatched graph sample.
+    """Build the covalent stage and mark the spatial branch when coordinates are available."""
 
-    Canonical 14-wide bond features and the five-channel DGL-LifeSci complex
-    profile are both accepted.  In either case every active relation expands
-    into a parallel typed sparse edge.  Missing ``pos`` is a valid 2D input:
-    Stage 1 is retained and the output flag disables Stage 2.
-    """
-
-    x = _tensor(data, "x")
-    edge_index = _tensor(data, "edge_index")
-    edge_attr = _tensor(data, "edge_attr")
-    sample = _sample_id(data)
-    if getattr(data, "batch", None) is not None:
-        raise TransformError(
-            f"sample {sample} is already batched; PotentialNet inputs must be "
-            "derived before PyG batching"
-        )
+    x, edge_index, edge_attr = graph_tensors(data)
+    sample = sample_id_of(data)
     if x.ndim != 2 or x.shape[0] < 1 or x.dtype != torch.float32:
         raise TransformError(f"sample {sample} must provide non-empty float32 x")
     node_count = x.shape[0]
@@ -281,22 +262,6 @@ def _spatial_edges(pos: Tensor) -> tuple[Tensor, Tensor]:
         torch.stack((torch.cat(source_parts), torch.cat(target_parts)), dim=0),
         torch.cat(type_parts).to(dtype=torch.long),
     )
-
-
-def _tensor(data: MolecularData, name: str) -> Tensor:
-    value = getattr(data, name, None)
-    if not isinstance(value, Tensor):
-        raise TransformError(
-            f"sample {_sample_id(data)} is missing tensor field '{name}'"
-        )
-    return value
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.reshape(-1)[0].item())
-    return "<unknown>"
 
 
 __all__ = [

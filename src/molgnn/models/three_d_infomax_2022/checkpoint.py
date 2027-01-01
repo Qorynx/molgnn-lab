@@ -1,25 +1,16 @@
-"""Safe conversion and strict loading of official 3D Infomax checkpoints.
+"""Validate the QMugs release and convert its PNA encoder to a tensor-only checkpoint.
 
-The released artifact (``runs/PNA_qmugs_NTXentMultiplePositives_.../
-best_checkpoint_35epochs.pt``) is a legacy pickle that stores a handful of
-NumPy objects inside the optimizer/scheduler sections. The one-time
-converter below loads it with ``torch.load(..., weights_only=True)`` plus a
-minimal, pinned allowlist for exactly those NumPy globals — never
-``weights_only=False`` — verifies the SHA-256 checksum and the expected
-tensor schema, and exports a pure-tensor PNA-encoder state dict.
-
-Runtime loading consumes only converted encoder-only artifacts; Net3D,
-optimizer, scheduler and the pretraining readout projection are dropped.
-Artifact license status: ``UNKNOWN`` (internal-use policy).
-"""
+Only the converter needs the NumPy globals in the optimizer state.
+Artifact license status is UNKNOWN (internal use)."""
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 import torch
 from torch import Tensor
+
+from ...provenance import file_hash
 
 EXPECTED_SOURCE_SHA256 = (
     "109587CA4C794F7E4CD2D8EB0E577C81BD794B531332970C6074ECF3B185BAAB"
@@ -31,14 +22,6 @@ ENCODER_KEY_PREFIX = "node_gnn."
 
 class CheckpointError(ValueError):
     """Raised when an official checkpoint cannot be consumed safely."""
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest().upper()
 
 
 def _allowlisted_load(path: Path) -> dict[str, object]:
@@ -100,7 +83,6 @@ def _validate_official_payload(
             raise CheckpointError(f"checkpoint is missing '{section}'")
     pna = payload["model_state_dict"]
     net3d = payload["model3d_state_dict"]
-    assert isinstance(pna, dict) and isinstance(net3d, dict)
     non_tensor = [key for key, value in pna.items() if not isinstance(value, Tensor)]
     if non_tensor:
         raise CheckpointError(
@@ -149,7 +131,7 @@ def convert_official_checkpoint(
     source = Path(source_path)
     if not source.is_file():
         raise CheckpointError(f"checkpoint file does not exist: {source}")
-    actual_sha256 = _sha256(source)
+    actual_sha256 = file_hash(source).upper()
     if actual_sha256 != expected_sha256.upper():
         raise CheckpointError(
             f"checksum mismatch: expected {expected_sha256.upper()}, got {actual_sha256}"
@@ -213,7 +195,7 @@ def pin_pretrained_artifacts(
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
     source = Path(source_path)
-    sha256 = _sha256(source)
+    sha256 = file_hash(source).upper()
     original_name = "best_checkpoint_35epochs.pt"
     converted_name = "pna_encoder_qmugs.pt"
 
@@ -228,7 +210,7 @@ def pin_pretrained_artifacts(
         output / converted_name,
     )
     copied = output / original_name
-    if not copied.exists() or _sha256(copied) != sha256:
+    if not copied.exists() or file_hash(copied).upper() != sha256:
         shutil.copyfile(source, copied)
 
     manifest = MANIFEST_TEMPLATE.format(

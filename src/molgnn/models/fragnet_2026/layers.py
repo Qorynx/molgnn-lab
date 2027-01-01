@@ -6,23 +6,11 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.utils import add_self_loops, scatter, softmax
 
+from ..contracts import positive_int
+
 
 class FragNetLayerA(nn.Module):
-    """Interleaved 4-graph attention layer from FragNet (Gihan et al. 2026).
-
-    The layer performs four interacting multi-head attention passes on the
-    coupled graphs produced by ``add_fragnet_inputs``:
-
-    1. Bond (line) graph: nodes = directed edges of the atom graph;
-       edges = pairs of bonds sharing an atom; edge features = ``cos(angle)``.
-    2. Atom graph: standard atom graph with self-loops added internally;
-       edge features = new bond-graph node features (+ zero self-loop attr).
-    3. Fragment-bond graph: nodes = inter-fragment connections; edges
-       connect pairs of connections that share a fragment; edge features =
-       element-wise sum of the two connections' features.
-    4. Fragment graph: nodes = BRICS fragments; edges = fragment-to-fragment
-       (``frag_index``); edge features = new fragment-bond-graph node features.
-    """
+    """Update bonds, atoms, fragment bonds, and fragments through coupled attention."""
 
     def __init__(
         self,
@@ -40,16 +28,16 @@ class FragNetLayerA(nn.Module):
     ) -> None:
         super().__init__()
 
-        _positive_int(atom_in, "atom_in")
-        _positive_int(atom_out, "atom_out")
-        _positive_int(frag_in, "frag_in")
-        _positive_int(frag_out, "frag_out")
-        _positive_int(edge_in, "edge_in")
-        _positive_int(edge_out, "edge_out")
-        _positive_int(fedge_in, "fedge_in")
-        _positive_int(num_heads, "num_heads")
-        _positive_int(bond_edge_in, "bond_edge_in")
-        _positive_int(fbond_edge_in, "fbond_edge_in")
+        positive_int(atom_in, "atom_in")
+        positive_int(atom_out, "atom_out")
+        positive_int(frag_in, "frag_in")
+        positive_int(frag_out, "frag_out")
+        positive_int(edge_in, "edge_in")
+        positive_int(edge_out, "edge_out")
+        positive_int(fedge_in, "fedge_in")
+        positive_int(num_heads, "num_heads")
+        positive_int(bond_edge_in, "bond_edge_in")
+        positive_int(fbond_edge_in, "fbond_edge_in")
 
         if atom_out % num_heads:
             raise ValueError("atom_out must be divisible by num_heads")
@@ -234,11 +222,6 @@ class FragNetLayerA(nn.Module):
             x_frags_new = x_frags_pooled
 
         return x_atoms_new, x_frags_new, new_bond_features, new_fbond_features
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["FragNetLayerA"]

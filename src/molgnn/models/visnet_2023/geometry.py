@@ -8,6 +8,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional
 
+from ..contracts import positive_int
 from .constants import VISNET_EPS
 
 
@@ -54,7 +55,7 @@ class VecLayerNorm(nn.Module):
         eps: float = VISNET_EPS,
     ) -> None:
         super().__init__()
-        _positive_int(hidden_channels, "hidden_channels")
+        positive_int(hidden_channels, "hidden_channels")
         if norm_type not in {"none", "rms", "max_min"}:
             raise ValueError("vecnorm_type must be one of 'none', 'rms', or 'max_min'")
         if eps <= 0:
@@ -112,11 +113,6 @@ class VecLayerNorm(nn.Module):
             else span.clamp_min(self.eps)
         )
         return functional.relu((distance - minimum) / span) * direction
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["VecLayerNorm", "spherical_harmonics", "vector_rejection"]

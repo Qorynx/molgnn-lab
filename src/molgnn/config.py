@@ -320,12 +320,10 @@ def _merge_raw(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str
         if value is None:
             continue
         previous = merged.get(section, {})
-        if not isinstance(previous, Mapping):
-            previous = {}
         if section == "training":
             merged[section] = merge_training(previous, value)
         else:
-            merged[section] = {**dict(previous), **dict(value)}
+            merged[section] = {**previous, **value}
     if "models" in override and "model" not in override:
         merged.pop("model", None)
     if "model" in override and "models" not in override:
@@ -344,45 +342,20 @@ def _merge_raw(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str
     if "model" in override and "model_families" not in override:
         merged.pop("model_families", None)
     if "model_overrides" in override:
-        merged["model_overrides"] = _merge_model_overrides(
-            merged.get("model_overrides", {}), override["model_overrides"]
-        )
-    return merged
-
-
-def _merge_model_overrides(base: object, override: object) -> dict[str, Any]:
-    base_mapping = dict(base) if isinstance(base, Mapping) else {}
-    override_mapping = dict(override) if isinstance(override, Mapping) else {}
-    merged = copy.deepcopy(base_mapping)
-    for raw_name, raw_override in override_mapping.items():
-        name = str(raw_name)
-        previous = merged.get(name, {})
-        previous_mapping = dict(previous) if isinstance(previous, Mapping) else {}
-        current_mapping = (
-            dict(raw_override) if isinstance(raw_override, Mapping) else {}
-        )
-        model_override = copy.deepcopy(previous_mapping)
-        for section in _MODEL_OVERRIDE_KEYS:
-            if section not in current_mapping:
-                continue
-            if section == "profile":
-                model_override[section] = current_mapping[section]
-                continue
-            previous_section = model_override.get(section, {})
-            previous_values = (
-                dict(previous_section) if isinstance(previous_section, Mapping) else {}
-            )
-            current_section = current_mapping[section]
-            current_values = (
-                dict(current_section) if isinstance(current_section, Mapping) else {}
-            )
-            if section == "training":
-                model_override[section] = merge_training(
-                    previous_values, current_values
+        models = merged.setdefault("model_overrides", {})
+        for name, settings in override["model_overrides"].items():
+            model = models.setdefault(name, {})
+            if "profile" in settings:
+                model["profile"] = settings["profile"]
+            if "parameters" in settings:
+                model["parameters"] = {
+                    **model.get("parameters", {}),
+                    **settings["parameters"],
+                }
+            if "training" in settings:
+                model["training"] = merge_training(
+                    model.get("training", {}), settings["training"]
                 )
-            else:
-                model_override[section] = {**previous_values, **current_values}
-        merged[name] = model_override
     return merged
 
 
@@ -522,23 +495,15 @@ def _ratios(value: object) -> tuple[float, float, float]:
 
 
 def _model_overrides(
-    value: object,
+    value: Mapping[str, Mapping[str, Any]],
     *,
     selected_models: tuple[str, ...] | None,
 ) -> Mapping[str, ModelOverrideConfig]:
-    if value is None:
-        return MappingProxyType({})
-    if not isinstance(value, Mapping):
-        raise ConfigError("'model_overrides' must be a mapping")
     resolved: dict[str, ModelOverrideConfig] = {}
     for raw_name, raw_override in value.items():
-        name = _string(raw_name, field="model_overrides model name")
-        if not isinstance(raw_override, Mapping):
-            raise ConfigError(f"'model_overrides.{name}' must be a mapping")
+        name = raw_name.strip()
         parameters = raw_override.get("parameters", {})
         training = raw_override.get("training", {})
-        assert isinstance(parameters, Mapping)
-        assert isinstance(training, Mapping)
         parameter_names = tuple(
             _string(key, field=f"model_overrides.{name}.parameters")
             for key in parameters

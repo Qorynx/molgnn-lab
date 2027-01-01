@@ -1,19 +1,7 @@
-"""Context Prediction for Pretrain-GNNs (model-owned pretraining stage).
+"""CBOW context prediction from chem/pretrain_contextpred.py.
 
-Replicates ``OFFICIAL CODE`` ``chem/util.py::ExtractSubstructureContextPair``,
-``chem/batch.py::BatchSubstructContext``, and the ``cbow`` training loop of
-``chem/pretrain_contextpred.py``:
-
-- substructure: nodes within ``k`` hops of a sampled root;
-- context ring: ``l1 < distance <= l2`` (equivalent to the source's
-  symmetric-difference of the nested hop sets because the sets are nested);
-- anchors: overlap between substructure and context, re-indexed in context
-  node ordering; the root is re-indexed in substructure ordering;
-- molecules without a valid context/overlap are skipped by the collator
-  exactly like the source ("If there is no context, just skip!!"); a batch
-  with fewer than two usable molecules raises instead of producing NaN.
-- negatives use the official cyclic shift of pooled contexts.
-"""
+Use the overlap of the k-hop substructure and the context ring (l1, l2].
+Negatives come from cyclic shifts of pooled contexts across molecules."""
 
 from __future__ import annotations
 

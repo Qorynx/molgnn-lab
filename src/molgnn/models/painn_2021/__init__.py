@@ -1,8 +1,14 @@
 """PaiNN (Schuett, Unke, and Gastegger, 2021)."""
 
-from .layers import PaiNNDense, PaiNNInteraction, PaiNNMixing
+from .layers import (
+    BesselRBF,
+    CosineCutoff,
+    GaussianRBF,
+    PaiNNDense,
+    PaiNNInteraction,
+    PaiNNMixing,
+)
 from .model import PaiNN
-from .radial import BesselRBF, CosineCutoff, GaussianRBF
 
 __all__ = [
     "BesselRBF",

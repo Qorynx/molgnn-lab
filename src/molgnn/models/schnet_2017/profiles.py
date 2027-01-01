@@ -15,8 +15,7 @@ from ...tasks import TaskAdapter
 from ...transforms.base import with_shared_geometry
 from ..base import ModelTrainingOutput
 from ..qm9_offsets import QM9_ATOMREF_SHA256, per_atom_statistics, u0_reference
-from .layers import GaussianRBF, ShiftedSoftplus
-from .model import SchNet
+from .model import GaussianRBF, SchNet, ShiftedSoftplus
 
 _FILES = {
     "README.md": "f3b523e544b0f0b8d51df357ee46020966f64b32169d1cc32d66b6b23f128e94",

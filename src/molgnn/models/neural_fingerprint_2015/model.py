@@ -11,7 +11,7 @@ from torch_geometric.data import Batch
 from torch_geometric.nn import global_add_pool
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import positive_int, validate_batched_molecular_graph
 from .layers import DegreeSpecificGraphConv, LegacyFeatureNormalization
 
 
@@ -49,14 +49,14 @@ class NeuralFingerprint(BaseMolecularModel):
         init_scale: float | None = math.exp(-4),
     ) -> None:
         super().__init__()
-        _positive_int(in_atom_dim, "in_atom_dim")
-        _positive_int(in_bond_dim, "in_bond_dim")
-        _positive_int(depth, "depth")
-        _positive_int(hidden_dim, "hidden_dim")
-        _positive_int(fingerprint_dim, "fingerprint_dim")
-        _positive_int(num_targets, "num_targets")
+        positive_int(in_atom_dim, "in_atom_dim")
+        positive_int(in_bond_dim, "in_bond_dim")
+        positive_int(depth, "depth")
+        positive_int(hidden_dim, "hidden_dim")
+        positive_int(fingerprint_dim, "fingerprint_dim")
+        positive_int(num_targets, "num_targets")
         if predictor_hidden_dim is not None:
-            _positive_int(predictor_hidden_dim, "predictor_hidden_dim")
+            positive_int(predictor_hidden_dim, "predictor_hidden_dim")
         if activation not in {"relu", "tanh"}:
             raise ValueError(f"unsupported activation: {activation!r}")
         if normalization not in {"legacy", "none"}:
@@ -195,11 +195,6 @@ class NeuralFingerprint(BaseMolecularModel):
             device=x.device,
         )
         return x, edge_index, edge_attr, graph_batch, num_graphs
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["NeuralFingerprint"]

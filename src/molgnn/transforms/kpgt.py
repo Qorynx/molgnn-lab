@@ -1,27 +1,8 @@
-"""KPGT line-graph, path, and knowledge inputs derived from SMILES.
+"""KPGT line graphs from src/data/featurizer.py at 47dc1646c70b2138a157de481d24a1ac35d174cd.
 
-Everything in this module is model-specific preparation for the KPGT
-architecture (PAPER: KDD 2022; OFFICIAL CODE revision
-``47dc1646c70b2138a157de481d24a1ac35d174cd``).  It deliberately avoids the
-shared featurizer because the canonical schema lacks radical-electron,
-mass, and chiral-center fields required by the official 137/14 layout.
-
-The source layout follows ``OFFICIAL CODE src/data/featurizer.py``
-(``smiles_to_graph_tune``) with the fixed downstream settings
-(``max_length=5``, ``n_virtual_nodes=2``, ``add_self_loop=True``):
-
-- canonical RDKit renumbering via ``CanonicalRankAtoms``;
-- one line-node per undirected bond (sorted atom pair), plus one node per
-  unbonded atom (indicator ``-1``) so zero-bond molecules still run;
-- directed attention edges between line-nodes sharing an atom, along every
-  shortest molecular path of 4..6 atoms expressed as line-node sequences,
-- two knowledge nodes (fingerprint indicator ``1``, descriptor indicator
-  ``2``) each connected only to molecular tokens in both directions;
-- a self-loop on every node.
-
-The legacy layout also connects the knowledge nodes to each other and leaves
-out-of-vocabulary one-hot blocks at zero. Both variants use pure 2-D topology.
-"""
+Each bond or isolated atom becomes a token. The source connects each
+knowledge node to molecular tokens. The legacy layout also connects the
+two knowledge nodes to each other."""
 
 from __future__ import annotations
 
@@ -32,7 +13,7 @@ import torch
 from rdkit import Chem
 from torch import Tensor
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from ..models.kpgt_2022.constants import (
     D_EDGE_FEATS,
     D_NODE_FEATS,
@@ -348,13 +329,13 @@ def add_kpgt_inputs(
 
     smiles = getattr(data, "smiles", None)
     if not isinstance(smiles, str) or not smiles:
-        sample = _sample_id(data)
+        sample = sample_id_of(data)
         raise TransformError(
             f"sample {sample} requires a non-empty 'smiles' for KPGT inputs"
         )
     if getattr(data, "batch", None) is not None:
         raise TransformError(
-            f"sample {_sample_id(data)} is already batched; KPGT inputs must be derived before batching"
+            f"sample {sample_id_of(data)} is already batched; KPGT inputs must be derived before batching"
         )
 
     graph = build_kpgt_line_graph(smiles, source_layout=source_layout)
@@ -423,13 +404,6 @@ def _shared_vocab() -> KPGTVocab:
     if _VOCAB is None:
         _VOCAB = KPGTVocab(N_ATOM_TYPES, N_BOND_TYPES)
     return _VOCAB
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
 
 
 __all__ = [

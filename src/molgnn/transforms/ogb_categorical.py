@@ -1,22 +1,8 @@
-"""Neutral OGB categorical atom/bond views shared by model-local transforms.
+"""OGB categorical features for atom and bond embedding tables.
 
-The mapping reproduces the integer feature vectors consumed by OGB's
-``AtomEncoder`` / ``BondEncoder`` (as used by the 3D Infomax official code,
-``commons/mol_encoder.py``) without introducing the ``ogb`` dependency.
-Vocabulary sizes are pinned to the official tables and were verified against
-the released QMugs checkpoint embedding shapes:
-
-- atoms: [119, 4, 12, 12, 10, 6, 6, 2, 2]
-- bonds: [5, 6, 2]
-
-Column order (atoms): atomic number, chirality, degree, formal charge, total
-H, radical electrons, hybridization, aromatic, in ring.  Column order
-(bonds): bond type, stereo, conjugated.  The final bucket of every column is
-the OGB ``misc`` slot.
-
-This module is pure data derivation: it neither mutates samples nor adds any
-model-specific branching to the shared featurizer.
-"""
+Atom columns are atomic number, chirality, degree, formal charge, hydrogen
+count, radical electrons, hybridization, aromaticity and ring membership.
+Bond columns are type, stereo and conjugation."""
 
 from __future__ import annotations
 
@@ -76,13 +62,7 @@ def canonical_atom_block_indices(
 
 
 def categorical_atom_attrs_from_canonical(data: MolecularData) -> Tensor:
-    """Derive the [N, 9] OGB atom ids from the canonical one-hot schema.
-
-    Radical electrons do not exist in ``canonical_2d_v1`` and map to the
-    ordinary zero bucket used by the source molecular datasets; callers that
-    require exact radical fidelity should derive attributes from RDKit
-    directly instead.
-    """
+    """Map canonical atoms to nine OGB IDs, assuming zero radical electrons."""
 
     (
         atomic,
@@ -181,13 +161,7 @@ def parse_aligned_mol(
     *,
     data: MolecularData | None = None,
 ) -> Chem.Mol | None:
-    """Parse ``smiles`` and align explicit hydrogens with a reference count.
-
-    Returns an RDKit molecule whose atom count matches
-    ``expected_atom_count`` when possible (``Chem.AddHs`` supplies the
-    explicit-H variant needed by native QM9 graphs), otherwise the plain
-    implicit-H parse. ``None`` means no candidate matched the count.
-    """
+    """Match the reference atom count using implicit or explicit hydrogens."""
 
     mol = source_molecule(data, smiles)
     if mol is None:

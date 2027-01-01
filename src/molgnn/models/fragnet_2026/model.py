@@ -9,7 +9,7 @@ from torch_geometric.data import Batch
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import batch_tensors, positive_int, validate_batched_molecular_graph
 from .layers import FragNetLayerA
 
 _ACTIVATIONS: dict[str, type[nn.Module]] = {
@@ -26,14 +26,7 @@ _ACTIVATIONS: dict[str, type[nn.Module]] = {
 
 
 class FragNet(BaseMolecularModel):
-    """Hierarchical bond-atom-fragment graph network.
-
-    The model consumes a multi-graph view produced by ``add_fragnet_inputs``:
-    the canonical atom graph, a BRICS fragment graph, a bond-line graph with
-    cosine-angle edge features derived from supplied coordinates, and a
-    graph linking pairs of fragment connections. Graph construction belongs to the
-    transform; this module only performs the declared message passing.
-    """
+    """Hierarchical message passing on the four graphs built by add_fragnet_inputs."""
 
     directed_connections = False
     required_batch_fields = (
@@ -76,9 +69,9 @@ class FragNet(BaseMolecularModel):
             (num_heads, "num_heads"),
             (num_frag_connection_features, "num_frag_connection_features"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         for h_dim in head_hidden_dims:
-            _positive_int(h_dim, "head_hidden_dims")
+            positive_int(h_dim, "head_hidden_dims")
         if (
             isinstance(drop_ratio, bool)
             or not isinstance(drop_ratio, (float, int))
@@ -248,10 +241,7 @@ class FragNet(BaseMolecularModel):
     ]:
         """Validate, fetch, and re-shape the FragNet batch tensors."""
 
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
+        values = batch_tensors(batch, self.required_batch_fields)
         (
             x,
             edge_index,
@@ -267,19 +257,6 @@ class FragNet(BaseMolecularModel):
             edge_index_fbonds,
             edge_attr_fbonds,
         ) = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(graph_batch, Tensor)
-        assert isinstance(frag_index, Tensor)
-        assert isinstance(x_frags, Tensor)
-        assert isinstance(atom_to_fragment, Tensor)
-        assert isinstance(frag_batch, Tensor)
-        assert isinstance(edge_index_bonds_graph, Tensor)
-        assert isinstance(edge_attr_bonds, Tensor)
-        assert isinstance(frag_connection_features, Tensor)
-        assert isinstance(edge_index_fbonds, Tensor)
-        assert isinstance(edge_attr_fbonds, Tensor)
 
         if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
             raise ValueError(
@@ -488,11 +465,6 @@ class FragNet(BaseMolecularModel):
             edge_index.min().item() < 0 or edge_index.max().item() >= num_nodes
         ):
             raise ValueError(f"batch.{field}_index contains an invalid node index")
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["FragNet"]

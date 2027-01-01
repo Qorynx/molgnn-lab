@@ -9,8 +9,40 @@ from torch_geometric.data import Batch
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
-from .layers import ColeyGraphConv
+from ..contracts import molecular_batch, positive_int
+
+
+class ColeyGraphConv(nn.Module):
+    """One self-inclusive atom/bond update from the 2017 architecture."""
+
+    def __init__(self, input_dim: int, output_dim: int, bond_dim: int = 8) -> None:
+        super().__init__()
+        positive_int(input_dim, "input_dim")
+        positive_int(output_dim, "output_dim")
+        positive_int(bond_dim, "bond_dim")
+        self.atom_linear = nn.Linear(input_dim, output_dim)
+        self.bond_linear = nn.Linear(bond_dim, output_dim, bias=False)
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        nn.init.xavier_uniform_(self.atom_linear.weight)
+        nn.init.zeros_(self.atom_linear.bias)
+        nn.init.xavier_uniform_(self.bond_linear.weight)
+
+    def forward(self, x: Tensor, edge_index: Tensor, edge_attr: Tensor) -> Tensor:
+        source, target = edge_index
+        atom_values = self.atom_linear(x)
+        atom_aggregate = atom_values + scatter(
+            atom_values[source], target, dim=0, dim_size=x.shape[0], reduce="sum"
+        )
+        bond_aggregate = scatter(
+            self.bond_linear(edge_attr),
+            target,
+            dim=0,
+            dim_size=x.shape[0],
+            reduce="sum",
+        )
+        return torch.tanh(atom_aggregate + bond_aggregate)
 
 
 class MolecularGraphEmbedding(BaseMolecularModel):
@@ -40,7 +72,7 @@ class MolecularGraphEmbedding(BaseMolecularModel):
             (input_atom_dim, "input_atom_dim"),
             (input_bond_dim, "input_bond_dim"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if (
             isinstance(dropout, bool)
             or not isinstance(dropout, (float, int))
@@ -66,7 +98,7 @@ class MolecularGraphEmbedding(BaseMolecularModel):
         self.hidden = nn.Linear(fingerprint_dim, predictor_hidden_dim)
         self.second_hidden = None
         if predictor_second_dim is not None:
-            _positive_int(predictor_second_dim, "predictor_second_dim")
+            positive_int(predictor_second_dim, "predictor_second_dim")
             self.second_hidden = nn.Linear(predictor_hidden_dim, predictor_second_dim)
         self.predictor = nn.Linear(
             predictor_second_dim or predictor_hidden_dim, num_targets
@@ -75,10 +107,8 @@ class MolecularGraphEmbedding(BaseMolecularModel):
 
     def reset_parameters(self) -> None:
         for convolution in self.convolutions:
-            assert isinstance(convolution, ColeyGraphConv)
             convolution.reset_parameters()
         for projection in self.fingerprint_projections:
-            assert isinstance(projection, nn.Linear)
             _reset_linear(projection)
         _reset_linear(self.hidden)
         if self.second_hidden is not None:
@@ -98,10 +128,14 @@ class MolecularGraphEmbedding(BaseMolecularModel):
     def fingerprint(self, batch: Batch) -> Tensor:
         """Return the atom- and depth-summed learned molecular fingerprint."""
 
-        x, edge_index, edge_attr, graph_batch, num_graphs = self._batch_tensors(batch)
+        x, edge_index, edge_attr, graph_batch, num_graphs = molecular_batch(
+            batch,
+            self.input_atom_dim,
+            self.input_bond_dim,
+            fields=self.required_batch_fields,
+        )
         fingerprint = x.new_zeros((num_graphs, self.fingerprint_dim))
         for depth, projection in enumerate(self.fingerprint_projections):
-            assert isinstance(projection, nn.Linear)
             atom_fingerprints = torch.softmax(projection(x), dim=-1)
             fingerprint = fingerprint + scatter(
                 atom_fingerprints,
@@ -112,58 +146,8 @@ class MolecularGraphEmbedding(BaseMolecularModel):
             )
             if depth < self.depth:
                 convolution = self.convolutions[depth]
-                assert isinstance(convolution, ColeyGraphConv)
                 x = convolution(x, edge_index, edge_attr)
         return fingerprint
-
-    def _batch_tensors(
-        self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        names = ("mge_x", "edge_index", "mge_edge_attr", "batch")
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
-        x, edge_index, edge_attr, graph_batch = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(graph_batch, Tensor)
-
-        edge_count = edge_index.shape[1] if edge_index.ndim == 2 else -1
-        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.input_atom_dim:
-            raise ValueError(f"batch.mge_x must have shape [N, {self.input_atom_dim}]")
-        if x.dtype != torch.float32 or not torch.isfinite(x).all():
-            raise ValueError("batch.mge_x must contain finite torch.float32 values")
-        if (
-            edge_index.ndim != 2
-            or edge_index.shape[0] != 2
-            or edge_index.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.edge_index must have shape [2, E] and dtype torch.long"
-            )
-        if edge_attr.shape != (edge_count, self.input_bond_dim):
-            raise ValueError(
-                f"batch.mge_edge_attr must have shape [E, {self.input_bond_dim}]"
-            )
-        if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError(
-                "batch.mge_edge_attr must contain finite torch.float32 values"
-            )
-        if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
-            raise ValueError("batch.batch must have shape [N] and dtype torch.long")
-        if graph_batch.numel() == 0 or graph_batch.min() < 0:
-            raise ValueError("batch.batch must contain non-negative graph indices")
-        if edge_count and (edge_index.min() < 0 or edge_index.max() >= x.shape[0]):
-            raise ValueError("batch.edge_index contains an invalid node index")
-        num_graphs = validate_batched_molecular_graph(
-            edge_index,
-            graph_batch,
-            num_nodes=x.shape[0],
-            device=x.device,
-            forbid_self_loops=True,
-        )
-        return x, edge_index, edge_attr, graph_batch, num_graphs
 
 
 def _reset_linear(layer: nn.Linear) -> None:
@@ -172,9 +156,4 @@ def _reset_linear(layer: nn.Linear) -> None:
         nn.init.zeros_(layer.bias)
 
 
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
-
-
-__all__ = ["MolecularGraphEmbedding"]
+__all__ = ["ColeyGraphConv", "MolecularGraphEmbedding"]

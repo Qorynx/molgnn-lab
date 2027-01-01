@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping
 from pathlib import Path
 
 import torch
 from torch import Tensor, nn
+
+from ...provenance import file_hash
 
 CHECKPOINT_DIR = Path(__file__).resolve().parents[4] / "pretrained" / "pvd_2023"
 DEFAULT_CHECKPOINT = CHECKPOINT_DIR / "denoised-pcqm4mv2.weights.pt"
@@ -43,16 +44,8 @@ class PVDCheckpointError(ValueError):
     """Raised when a PVD checkpoint is unsafe or incompatible."""
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest().upper()
-
-
 def _safe_load_legacy(path: Path) -> Mapping[str, object]:
-    if _sha256(path) != OFFICIAL_LEGACY_SHA256:
+    if file_hash(path).upper() != OFFICIAL_LEGACY_SHA256:
         raise PVDCheckpointError(
             "legacy checkpoint SHA-256 does not match official artifact"
         )
@@ -264,7 +257,7 @@ def load_pvd_pretrained(
     if (
         resolved_variant == "pcqm4mv2"
         and CONVERTED_SHA256 is not None
-        and _sha256(path) != CONVERTED_SHA256
+        and file_hash(path).upper() != CONVERTED_SHA256
     ):
         raise PVDCheckpointError("converted checkpoint SHA-256 mismatch")
     state, metadata = _read_state(path)
@@ -349,7 +342,7 @@ def convert_official_pvd_checkpoint(
     return {
         **metadata,
         "output_path": str(destination),
-        "output_sha256": _sha256(destination),
+        "output_sha256": file_hash(destination).upper(),
     }
 
 

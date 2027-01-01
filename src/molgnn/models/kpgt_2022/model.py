@@ -1,21 +1,8 @@
-"""LiGhT encoder and the KPGT downstream architecture (PyTorch/PyG port).
+"""LiGhT downstream encoder from src/model/light.py at 47dc1646c70b2138a157de481d24a1ac35d174cd.
 
-Provenance: ``OFFICIAL CODE src/model/light.py`` revision
-``47dc1646c70b2138a157de481d24a1ac35d174cd``. Paper/source differences are
-resolved toward the official code so checkpoints stay loadable:
-
-- two knowledge nodes (fingerprint ``1`` and descriptor ``2``) instead of a
-  single paper knowledge token;
-- sparse directed path graph capped at ``path_length=5`` line-nodes, not
-  complete attention;
-- distance bias from a learned path-length embedding plus position-specific
-  path MLPs, computed once from the initial node states;
-- both virtual path types share one bias after conversion to a boolean mask;
-- readout concatenates fingerprint-node, descriptor-node, and mean real
-  line-node states; predictor uses GELU and returns raw ``[B, T]``.
-
-The model never reads or creates coordinates: pure 2-D topology.
-"""
+The released model uses two knowledge nodes, sparse paths of up to five
+line-nodes and one shared virtual-path bias. The head reads both knowledge
+nodes and the mean of the real line-nodes."""
 
 from __future__ import annotations
 
@@ -24,6 +11,7 @@ from torch import Tensor, nn
 from torch_geometric.data import Batch
 
 from ..base import BaseMolecularModel
+from ..contracts import positive_int
 from .constants import (
     D_EDGE_FEATS,
     D_NODE_FEATS,
@@ -242,7 +230,7 @@ class KPGT(BaseMolecularModel):
         pretrained_checkpoint: str | None = None,
     ) -> None:
         super().__init__()
-        _positive_int(num_targets, "num_targets")
+        positive_int(num_targets, "num_targets")
         for value, name in (
             (d_node_feats, "d_node_feats"),
             (d_edge_feats, "d_edge_feats"),
@@ -257,7 +245,7 @@ class KPGT(BaseMolecularModel):
             (predictor_hidden_dim, "predictor_hidden_dim"),
             (predictor_num_layers, "predictor_num_layers"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if d_g_feats % n_heads:
             raise ValueError("d_g_feats must be divisible by n_heads")
         for value, name in (
@@ -409,11 +397,6 @@ class KPGT(BaseMolecularModel):
             (fingerprint_states, descriptor_states, real_mean), dim=-1
         )
         return self.predictor(graph_features)
-
-
-def _positive_int(value: object, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
 
 
 def _probability(value: object, name: str) -> None:

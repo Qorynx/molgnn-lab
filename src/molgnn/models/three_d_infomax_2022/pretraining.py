@@ -1,16 +1,6 @@
-"""Paired 2D/3D contrastive pretraining for 3D Infomax.
+"""Pair 2D PNA graphs with complete conformer graphs for contrastive training.
 
-Everything here is model-owned: the collator builds complete directed
-conformer graphs and validates atom alignment, the pretrainer mirrors the
-official module layout (``node_gnn.*`` plus the pretraining readout head
-``output.*``), and the tiny epoch/save/resume helpers stay outside the
-shared Trainer lifecycle.
-
-Conformer policy follows the audit plan: when a molecule owns fewer real
-conformers than ``num_conformers``, the lowest-energy conformer is repeated
-without noise (paper-faithful); the official Gaussian noise on duplicated
-conformers is available opt-in through ``legacy_repeat_noise``.
-"""
+legacy_repeat_noise enables source-style noise on repeated conformers."""
 
 from __future__ import annotations
 

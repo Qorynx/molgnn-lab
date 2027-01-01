@@ -11,7 +11,7 @@ from torch_geometric.data import Batch
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import batch_tensors, validate_batched_molecular_graph
 from .constants import (
     PVD_CUTOFF_LOWER,
     PVD_CUTOFF_UPPER,
@@ -27,9 +27,9 @@ from .layers import (
     EquivariantMultiHeadAttention,
     EquivariantScalarHead,
     EquivariantVectorHead,
+    ExpNormalSmearing,
     NeighborEmbedding,
 )
-from .radial import ExpNormalSmearing
 
 
 class TorchMDETEncoder(nn.Module):
@@ -288,16 +288,9 @@ class PVDTorchMDET(BaseMolecularModel):
     def _validated_inputs(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        values = tuple(
-            getattr(batch, field, None) for field in self.required_batch_fields
+        atomic_number, pos, edge_index, graph_batch = batch_tensors(
+            batch, self.required_batch_fields
         )
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError("batch is missing PVD TorchMD-ET tensors")
-        atomic_number, pos, edge_index, graph_batch = values
-        assert isinstance(atomic_number, Tensor)
-        assert isinstance(pos, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(graph_batch, Tensor)
         if atomic_number.ndim != 1 or atomic_number.dtype != torch.long:
             raise ValueError("batch.atomic_number must have shape [N] and dtype long")
         if pos.shape != (atomic_number.shape[0], 3) or pos.dtype != torch.float32:

@@ -12,7 +12,6 @@ from ..variance_calibration import CalibratedModel
 from .basis import CircularBasis, RadialBasis
 from .constants import GEMNET_CUTOFF, GEMNET_INTERACTION_CUTOFF
 from .model import GemNetGraph, GemNetQ, GemNetT
-from .source_basis import SourceTensorBasis, angle, quadruplet_angles
 from .source_layers import (
     DownProjection,
     EnergyBlock,
@@ -20,7 +19,10 @@ from .source_layers import (
     Projection,
     SourceEdge,
     SourceInteraction,
+    SourceTensorBasis,
     Widths,
+    angle,
+    quadruplet_angles,
 )
 
 

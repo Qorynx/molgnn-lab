@@ -5,46 +5,19 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from ..models.dimenet_2020.constants import DIMENET_CUTOFF
-from .base import TransformError, with_shared_geometry
+from .base import TransformError, geometry_inputs
 
 
 def add_dimenet_inputs(
     data: MolecularData, *, source_order: bool = False
 ) -> MolecularData:
-    """Attach DimeNet's directed radius graph and edge-indexed triplets.
+    """Attach DimeNet's directed radius graph and edge-indexed triplets."""
 
-    The input is one *unbatched* coordinate-backed molecular sample.  The
-    transform leaves the framework's ordinary graph fields untouched and adds
-    a separate spatial topology:
-
-    - ``dimenet_edge_index`` has directed radius edges ``j -> i`` for every
-      pair satisfying ``0 < ||r_j-r_i|| <= 5.0``;
-    - ``dimenet_triplet_edge_index`` has edge IDs ``[k -> j, j -> i]`` for
-      every non-backtracking path ``k -> j -> i``.
-
-    Distances and angles are intentionally not cached here.  The model
-    recomputes them from ``pos`` during its forward pass, which keeps its
-    coordinate-gradient contract intact.
-    """
-
-    sample = _sample_id(data)
-    if getattr(data, "batch", None) is not None:
-        raise TransformError(
-            f"sample {sample} is already batched; DimeNet inputs must be "
-            "derived before PyG batching"
-        )
-
-    atomic_number = getattr(data, "atomic_number", None)
-    pos = getattr(data, "pos", None)
-    if atomic_number is None and pos is None:
-        data = with_shared_geometry(data)
-        atomic_number = data.atomic_number
-        pos = data.pos
-    _validate_inputs(atomic_number, pos, sample=sample)
-    assert isinstance(atomic_number, Tensor)
-    assert isinstance(pos, Tensor)
+    data = geometry_inputs(data)
+    sample = sample_id_of(data)
+    atomic_number, pos = data.atomic_number, data.pos
 
     dimenet_edge_index = _radius_edge_index(pos, sample=sample)
     if source_order:
@@ -61,37 +34,6 @@ def add_dimenet_inputs(
     transformed.dimenet_edge_index = dimenet_edge_index
     transformed.dimenet_triplet_edge_index = dimenet_triplet_edge_index
     return transformed
-
-
-def _validate_inputs(
-    atomic_number: object,
-    pos: object,
-    *,
-    sample: int | str,
-) -> None:
-    if not isinstance(atomic_number, Tensor):
-        raise TransformError(f"sample {sample} requires atomic_number for DimeNet")
-    if (
-        atomic_number.ndim != 1
-        or atomic_number.numel() < 1
-        or atomic_number.dtype != torch.long
-    ):
-        raise TransformError(
-            f"sample {sample} atomic_number must be a non-empty long tensor with shape [N]"
-        )
-    if bool((atomic_number <= 0).any()):
-        raise TransformError(f"sample {sample} atomic_number values must be positive")
-    if not isinstance(pos, Tensor):
-        raise TransformError(f"sample {sample} requires pos for DimeNet")
-    if (
-        pos.shape != (atomic_number.shape[0], 3)
-        or pos.dtype != torch.float32
-        or pos.device != atomic_number.device
-        or not bool(torch.isfinite(pos).all())
-    ):
-        raise TransformError(
-            f"sample {sample} pos must have shape [N, 3] finite float32 on the atomic_number device"
-        )
 
 
 def _radius_edge_index(pos: Tensor, *, sample: int | str) -> Tensor:
@@ -140,13 +82,6 @@ def _triplet_edge_index(edge_index: Tensor, *, num_nodes: int) -> Tensor:
     return torch.stack(
         (torch.cat(incoming_parts), torch.cat(outgoing_parts)), dim=0
     ).contiguous()
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.reshape(-1)[0].item())
-    return "<unknown>"
 
 
 __all__ = ["add_dimenet_inputs"]

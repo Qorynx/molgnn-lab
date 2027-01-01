@@ -1,34 +1,4 @@
-"""MAT 2020 molecular property predictor.
-
-Architecture-only port of the Molecule Attention Transformer from
-Maziarka et al., arXiv:2002.08264v1 (Feb 2020).  The architecture adapts
-Vaswani et al.'s Transformer encoder to chemical molecules by augmenting
-self-attention with the molecular graph adjacency and inter-atomic
-distance matrices (paper Equation 2):
-
-    A^(i) = λ_a · ρ(Q K^T / √d_k) + λ_d · g(D) + λ_g · A
-
-where ``ρ`` is softmax, ``g(D)`` is the upstream's default
-``softmax(-D)`` distance kernel, and ``λ_a + λ_d + λ_g = 1``.
-
-An artificial dummy node sits at row 0 of every input matrix (added by
-the companion ``add_mat_inputs`` graph transform) so the model can
-effectively down-weight irrelevant inputs by attending to it.  The dummy
-gets ``pos = (1e6, 1e6, 1e6)`` so the distance kernel puts essentially
-zero weight on the dummy in the attention kernel.
-
-The clean reference is ``tmp/MAT/MAT-master/src/transformer.py``;
-``tmp/MAT/MAT-master/src/featurization/data_utils.py`` documents the
-featurisation and the dummy-node convention.
-
-.. warning::
-
-   MAT's N-body attention operates on per-graph dense matrices.  This
-   port routes that through ``torch_geometric.utils.to_dense_batch`` /
-   ``to_dense_adj`` rather than carrying custom ``__inc__`` plumbing on
-   ``MolecularData`` — the lab's cleaner approach, even though the
-   upstream keeps everything in numpy with hand-rolled padding.
-"""
+"""Molecule Attention Transformer (Maziarka et al., 2020, arXiv:2002.08264)."""
 
 from __future__ import annotations
 
@@ -37,11 +7,12 @@ import warnings
 
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as F
 from torch_geometric.data import Batch
 from torch_geometric.utils import to_dense_adj, to_dense_batch
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import batch_positions, molecular_batch, positive_int
 from .layers import (
     _AGGREGATION_MODES,
     EncoderLayer,
@@ -51,19 +22,23 @@ from .layers import (
 )
 
 
-def _clones(module: EncoderLayer, n: int) -> nn.ModuleList:
-    """Produce ``N`` deep copies of ``module`` (matches the upstream ``clones`` helper)."""
-    return nn.ModuleList(copy.deepcopy(module) for _ in range(n))
+def mat_relations(
+    adjacency: Tensor, coordinates: Tensor, mask: Tensor
+) -> tuple[Tensor, Tensor]:
+    """Expand real-atom matrices to the token mask, which includes the dummy."""
+    adjacency = adjacency + torch.diag_embed(mask[:, 1:].to(adjacency.dtype))
+    adjacency = F.pad(adjacency, (1, 0, 1, 0))
+    distances = torch.cdist(
+        coordinates, coordinates, compute_mode="donot_use_mm_for_euclid_dist"
+    )
+    # Every dummy distance is 1e6, including the diagonal. Padding keys are masked.
+    distances = F.pad(distances, (1, 0, 1, 0), value=1e6)
+    distances = distances.masked_fill(~mask[:, :, None], 0.0)
+    return adjacency, distances.masked_fill(~mask[:, None, :], torch.inf)
 
 
 class Embeddings(nn.Module):
-    """Project canonical 153-dim atom features into ``d_model`` and dropout.
-
-    Mirrors the upstream ``transformer.Embeddings``: a single linear
-    ``d_atom → d_model`` followed by dropout.  We use the canonical
-    153-dim featurizer (per the lab's benchmark contract) instead of the
-    paper's custom 26-dim featurization.
-    """
+    """Project atom features into the encoder width."""
 
     def __init__(self, d_model: int, d_atom: int, dropout: float) -> None:
         super().__init__()
@@ -75,13 +50,7 @@ class Embeddings(nn.Module):
 
 
 class Generator(nn.Module):
-    """Aggregate per-atom features into one prediction per graph.
-
-    Matches the upstream ``transformer.Generator``: aggregate by ``mean``,
-    ``sum``, or pull the dummy atom's own features (``dummy_node``); then
-    project to ``n_output`` via a single linear (or a 2-layer MLP with
-    leaky-relu and LayerNorm when ``n_generator_layers > 1``).
-    """
+    """Pool valid tokens, including the dummy at index zero."""
 
     def __init__(
         self,
@@ -125,14 +94,7 @@ class Generator(nn.Module):
         mask: Tensor,
         num_graphs: int,
     ) -> Tensor:
-        """Aggregate per-atom features into ``(num_graphs, n_output)``.
 
-        ``x_dense`` carries the per-atom features INCLUDING the dummy atom at
-        index 0; ``mask`` is ``(num_graphs, max_atoms)`` with ``True`` at
-        real atoms and ``False`` at padding positions.
-        """
-
-        # Mask out padding atoms before aggregation so they contribute zero.
         x_masked = x_dense * mask.unsqueeze(-1).to(x_dense.dtype)
         if self.aggregation_type == "mean":
             pooled = x_masked.sum(dim=1) / mask.sum(dim=1, keepdim=True).clamp(
@@ -141,15 +103,12 @@ class Generator(nn.Module):
         elif self.aggregation_type == "sum":
             pooled = x_masked.sum(dim=1)
         else:
-            # ``dummy_node`` mode: each molecule's prediction reads its dummy
-            # atom's own features (the model can use the dummy as a "summary"
-            # channel — the paper notes this in Section 4.4).
             pooled = x_dense[:, 0]
         return self.proj(pooled)
 
 
 class ScaleNorm(nn.Module):
-    """Mirrors the upstream ``transformer.ScaleNorm`` for the deep generator."""
+    """Scale each token to a learned norm."""
 
     def __init__(self, scale: float, eps: float = 1.0e-5) -> None:
         super().__init__()
@@ -162,25 +121,7 @@ class ScaleNorm(nn.Module):
 
 
 class MAT(BaseMolecularModel):
-    """Molecule Attention Transformer (Maziarka et al., 2020).
-
-    Pipeline (paper Figure 1):
-      1. ``Embeddings`` projects the canonical 153-dim atom features
-         (including the dummy atom at index 0 added by
-         ``add_mat_inputs``) into ``d_model``.
-      2. ``N`` pre-norm ``EncoderLayer`` blocks, each running the
-         molecule-modified multi-head self-attention (Eq. 2) followed by
-         a position-wise feed-forward.
-      3. A final ``LayerNorm`` after the encoder stack.
-      4. ``Generator`` aggregates the per-atom features into one
-         graph-level prediction via mean / sum / dummy-readout.
-
-    Adjacency and distance matrices are derived at runtime from
-    ``edge_index`` (via :func:`torch_geometric.utils.to_dense_adj`) and
-    ``pos`` (via :func:`torch_geometric.utils.to_dense_batch` + pairwise
-    distances), so the model does not need any new
-    ``MolecularData.__inc__`` plumbing.
-    """
+    """MAT with canonical atom features and a disconnected dummy node."""
 
     required_batch_fields = ("x", "edge_index", "edge_attr", "pos", "batch")
 
@@ -212,10 +153,10 @@ class MAT(BaseMolecularModel):
             (num_heads, "num_heads"),
             (n_generator_layers, "n_generator_layers"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if dim_feedforward is None:
             dim_feedforward = d_model
-        _positive_int(dim_feedforward, "dim_feedforward")
+        positive_int(dim_feedforward, "dim_feedforward")
         if dim_feedforward != d_model:
             warnings.warn(
                 "Legacy MAT ignores dim_feedforward and uses d_model for both FFN layers",
@@ -225,8 +166,6 @@ class MAT(BaseMolecularModel):
         if not 0 <= dropout < 1:
             raise ValueError("dropout must be in [0, 1)")
 
-        # Per-task injected dimensions — never let YAML override these (the
-        # registry raises ``RegistryError`` if a YAML parameter shadows them).
         self.atom_dim = atom_dim
         self.bond_dim = bond_dim
         self.num_targets = num_targets
@@ -273,135 +212,31 @@ class MAT(BaseMolecularModel):
         )
 
     def forward(self, batch: Batch) -> Tensor:
-        """Return raw regression values or binary classification logits."""
 
-        x, edge_index, _edge_attr, pos, graph_batch, num_graphs = self._validate_batch(
-            batch
+        x, edge_index, _edge_attr, graph_batch, num_graphs = molecular_batch(
+            batch, self.atom_dim, self.bond_dim
         )
+        pos = batch_positions(batch, x)
 
-        # Dense-batch the per-atom features and coordinates.  ``mask`` is
-        # ``True`` at real positions (including the dummy atom at index 0 of
-        # every graph).
         x_dense, mask = to_dense_batch(x, graph_batch)
         pos_dense, _ = to_dense_batch(pos, graph_batch)
-        max_atoms = x_dense.size(1)
-
-        # Pairwise distances per graph (set cross-padded entries to 1e6 so
-        # the distance kernel ignores them, matching the upstream's
-        # ``1e6``-padding convention).
-        distances_dense = torch.cdist(pos_dense, pos_dense)
-        distances_dense = distances_dense.masked_fill(
-            ~(mask.unsqueeze(1) * mask.unsqueeze(2)), 1.0e6
+        adjacency = to_dense_adj(
+            edge_index, batch=graph_batch, max_num_nodes=x_dense.size(1)
         )
-
-        # Sparse → dense adjacency with one self-loop per atom.  The
-        # canonical layout stores ``edge_index`` without self-loops; we add
-        # them here (``np.eye`` equivalent in the upstream).  Padding rows /
-        # columns are zeroed by the mask product.
-        adj_dense = to_dense_adj(edge_index, batch=graph_batch, max_num_nodes=max_atoms)
-        adj_dense = adj_dense + torch.eye(max_atoms, device=adj_dense.device).unsqueeze(
-            0
+        adjacency, distances = mat_relations(
+            adjacency[:, 1:, 1:], pos_dense[:, 1:], mask
         )
-        adj_dense = (
-            adj_dense
-            * mask.unsqueeze(1).to(adj_dense.dtype)
-            * mask.unsqueeze(2).to(adj_dense.dtype)
-        )
-
-        # Embed (linear + dropout applied to the last dim; works for both
-        # sparse and dense shapes — we pass the dense tensor here so the
-        # downstream attention layers see a (B, N, d_model) input).
-        h = self.embeddings.lut(x_dense)
-        h = self.embeddings.dropout(h)
-
-        # Encoder: dense (B, max_N, d_model) → dense (B, max_N, d_model).
-        h = self.encoder(h, adj_dense, distances_dense, mask)
-
-        # Generator: dense → (num_graphs, n_output).
+        h = self.encoder(self.embeddings(x_dense), adjacency, distances, mask)
         return self.generator(h, mask, num_graphs)
-
-    def _validate_batch(
-        self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, int]:
-        """Validate tensors, fetch them, and return canonical inputs."""
-
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
-        x, edge_index, edge_attr, pos, graph_batch = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(pos, Tensor)
-        assert isinstance(graph_batch, Tensor)
-
-        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(
-                f"batch.x must have shape [N, {self.atom_dim}] with N >= 1"
-            )
-        if x.dtype != torch.float32 or not torch.isfinite(x).all():
-            raise ValueError("batch.x must contain finite torch.float32 values")
-        if (
-            edge_index.ndim != 2
-            or edge_index.shape[0] != 2
-            or edge_index.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.edge_index must have shape [2, E] and dtype torch.long"
-            )
-        if edge_attr.shape != (edge_index.shape[1], self.bond_dim):
-            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
-        if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError("batch.edge_attr must contain finite torch.float32 values")
-        if edge_index.shape[1] and (
-            edge_index.min().item() < 0 or edge_index.max().item() >= x.shape[0]
-        ):
-            raise ValueError("batch.edge_index contains an invalid node index")
-        if pos.shape[0] != x.shape[0]:
-            raise ValueError(
-                f"batch.pos must have shape [{x.shape[0]}, 3] to match x; "
-                f"got shape {tuple(pos.shape)}"
-            )
-        if pos.shape[1] != 3:
-            raise ValueError("batch.pos must be a 3-D coordinate tensor")
-        if pos.dtype != torch.float32 or not torch.isfinite(pos).all():
-            raise ValueError("batch.pos must contain finite torch.float32 coordinates")
-        if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
-            raise ValueError("batch.batch must have shape [N] and dtype torch.long")
-        if any(
-            value.device != x.device
-            for value in (edge_index, edge_attr, pos, graph_batch)
-        ):
-            raise ValueError("all MAT batch tensors must be on the same device")
-
-        # The canonical graph layout stores both directions of each bond
-        # with no self-loops, matching the upstream ``MPNEncoder`` assumption.
-        # MAT operates on a single homogeneous atom graph, so the standard
-        # ``validate_batched_molecular_graph`` applies.
-        num_graphs = validate_batched_molecular_graph(
-            edge_index,
-            graph_batch,
-            num_nodes=x.shape[0],
-            device=x.device,
-            edge_field="edge_index",
-            forbid_self_loops=True,
-        )
-        return x, edge_index, edge_attr, pos, graph_batch, num_graphs
 
 
 class _MoleculeTransformerEncoder(nn.Module):
-    """``N`` pre-norm ``EncoderLayer`` blocks + a final ``LayerNorm``.
-
-    Mirrors the upstream ``transformer.Encoder``: ``N`` deep-copied
-    ``EncoderLayer`` instances (each with its own parameters) followed by
-    a final ``LayerNorm``.
-    """
+    """Pre-norm blocks with independent copies of the initial parameters."""
 
     def __init__(self, layer: EncoderLayer, n: int) -> None:
         super().__init__()
-        _positive_int(n, "n")
-        self.layers = _clones(layer, n)
+        positive_int(n, "n")
+        self.layers = nn.ModuleList(copy.deepcopy(layer) for _ in range(n))
         self.norm = LayerNorm(layer.size)
 
     def forward(
@@ -414,11 +249,6 @@ class _MoleculeTransformerEncoder(nn.Module):
         for layer in self.layers:
             x = layer(x, adj_matrix, distances_matrix, mask)
         return self.norm(x)
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["MAT", "_AGGREGATION_MODES", "Embeddings", "Generator"]

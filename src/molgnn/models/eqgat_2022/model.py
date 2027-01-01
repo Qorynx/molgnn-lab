@@ -9,7 +9,7 @@ from torch_geometric.data import Batch
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import positive_int, spatial_batch
 from .constants import (
     EQGAT_CUTOFF,
     EQGAT_EPS,
@@ -21,14 +21,7 @@ from .layers import DenseLayer, EQGATConv, GatedEquivariantBlock
 
 
 class EQGAT(BaseMolecularModel):
-    """EQGAT's graph-level scalar/vector architecture for 3-D molecules.
-
-    The model consumes only its explicit radius graph ``eqgat_edge_index``.
-    Coordinates remain live forward inputs, so the scalar output is invariant
-    to rigid motions while the internal vector channels are SO(3)-equivariant.
-    The cross-product term is intentionally retained; this is not an
-    O(3)-equivariant/reflection-invariant architecture.
-    """
+    """Scalar and vector messages over a 3D graph. Cross products distinguish reflections."""
 
     atom3d = False
     required_batch_fields = (
@@ -59,7 +52,7 @@ class EQGAT(BaseMolecularModel):
             (num_radial, "num_radial"),
             (max_atomic_number, "max_atomic_number"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if vector_aggr not in {"mean", "sum"}:
             raise ValueError("vector_aggr must be either 'mean' or 'sum'")
         if graph_pooling not in {"mean", "sum"}:
@@ -116,9 +109,10 @@ class EQGAT(BaseMolecularModel):
     def forward(self, batch: Batch) -> Tensor:
         """Return graph-level raw predictions with shape ``[B, num_targets]``."""
 
-        atomic_number, pos, edge_index, graph_batch, num_graphs = self._validate_batch(
-            batch
+        atomic_number, pos, edge_index, graph_batch, num_graphs = spatial_batch(
+            batch, "eqgat_edge_index", self.max_atomic_number
         )
+        self._validate_spatial_edges(pos, edge_index)
         scalar, vector = self._encode(atomic_number, pos, edge_index)
         scalar, _ = self.scalarization(scalar, vector)
         graph_features = scatter(
@@ -158,62 +152,12 @@ class EQGAT(BaseMolecularModel):
             scalar, vector = conv(scalar, vector, edge_index, distances, directions)
         return scalar, vector
 
-    def _validate_batch(
-        self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        values = tuple(
-            getattr(batch, field, None) for field in self.required_batch_fields
-        )
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(
-                f"batch must provide {', '.join(self.required_batch_fields)} tensors"
-            )
-        atomic_number, pos, edge_index, graph_batch = values
-        assert isinstance(atomic_number, Tensor)
-        assert isinstance(pos, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(graph_batch, Tensor)
-
-        node_count = atomic_number.shape[0] if atomic_number.ndim == 1 else -1
-        if (
-            atomic_number.ndim != 1
-            or node_count < 1
-            or atomic_number.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.atomic_number must have shape [N] and dtype torch.long with N >= 1"
-            )
-        if atomic_number.min() < 1 or atomic_number.max() > self.max_atomic_number:
-            raise ValueError(
-                "batch.atomic_number contains a value outside the configured vocabulary"
-            )
-        if pos.shape != (node_count, 3) or pos.dtype != torch.float32:
-            raise ValueError("batch.pos must have shape [N, 3] and dtype torch.float32")
-        if not bool(torch.isfinite(pos).all()):
-            raise ValueError("batch.pos must contain only finite values")
-        if any(value.device != pos.device for value in values):
-            raise ValueError("all EQGAT batch tensors must share the position device")
-
-        num_graphs = validate_batched_molecular_graph(
-            edge_index,
-            graph_batch,
-            num_nodes=node_count,
-            device=pos.device,
-            edge_field="eqgat_edge_index",
-            forbid_self_loops=True,
-        )
-        self._validate_spatial_edges(pos, edge_index)
-        return atomic_number, pos, edge_index, graph_batch, num_graphs
-
     def _validate_spatial_edges(self, pos: Tensor, edge_index: Tensor) -> None:
         """Require the transform's unique, capped, strict-radius topology."""
 
         if edge_index.numel() == 0:
             return
         source, target = edge_index
-        encoded = source * pos.shape[0] + target
-        if torch.unique(encoded).numel() != encoded.numel():
-            raise ValueError("batch.eqgat_edge_index must not contain duplicate edges")
         incoming = torch.bincount(target, minlength=pos.shape[0])
         if bool((incoming > self.max_neighbors).any()):
             raise ValueError(
@@ -227,11 +171,6 @@ class EQGAT(BaseMolecularModel):
             raise ValueError(
                 "batch.eqgat_edge_index contains an edge outside the fixed cutoff"
             )
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["EQGAT"]

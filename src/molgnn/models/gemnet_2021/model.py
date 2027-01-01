@@ -11,7 +11,12 @@ from torch_geometric.data import Batch
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import (
+    batch_tensors,
+    nonnegative_int,
+    positive_int,
+    validate_batched_molecular_graph,
+)
 from .basis import CircularBasis, RadialBasis, TensorBasis
 from .constants import (
     GEMNET_CUTOFF,
@@ -67,18 +72,10 @@ class GemNetGraph(BaseMolecularModel):
             "gemnet_triplet_edge_index",
             "batch",
         )
-        common = tuple(getattr(batch, name, None) for name in common_names)
-        if not all(isinstance(value, Tensor) for value in common):
-            raise ValueError(f"batch must provide {', '.join(common_names)} tensors")
+        common = batch_tensors(batch, common_names)
         atomic_number, pos, edge_index, reverse_edge, triplet_index, graph_batch = (
             common
         )
-        assert isinstance(atomic_number, Tensor)
-        assert isinstance(pos, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(reverse_edge, Tensor)
-        assert isinstance(triplet_index, Tensor)
-        assert isinstance(graph_batch, Tensor)
         node_count = atomic_number.shape[0] if atomic_number.ndim == 1 else -1
         if (
             atomic_number.ndim != 1
@@ -127,17 +124,12 @@ class GemNetGraph(BaseMolecularModel):
                 "gemnet_quadruplet_edge_index",
                 "gemnet_quadruplet_interaction_index",
             )
-            q_values = tuple(getattr(batch, name, None) for name in q_names)
-            if not all(isinstance(value, Tensor) for value in q_values):
-                raise ValueError(f"batch must provide {', '.join(q_names)} tensors")
+            q_values = batch_tensors(batch, q_names)
             (
                 interaction_edge_index,
                 quadruplet_edge_index,
                 quadruplet_interaction_index,
             ) = q_values
-            assert isinstance(interaction_edge_index, Tensor)
-            assert isinstance(quadruplet_edge_index, Tensor)
-            assert isinstance(quadruplet_interaction_index, Tensor)
             if any(value.device != pos.device for value in q_values):
                 raise ValueError("all GemNet-Q tensors must share the position device")
             validate_batched_molecular_graph(
@@ -220,14 +212,14 @@ class GemNet(GemNetGraph):
             (bilinear_quadruplet_dim, "bilinear_quadruplet_dim"),
             (max_atomic_number, "max_atomic_number"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         for value, name in (
             (num_before_skip, "num_before_skip"),
             (num_after_skip, "num_after_skip"),
             (num_concat, "num_concat"),
             (num_atom, "num_atom"),
         ):
-            _nonnegative_int(value, name)
+            nonnegative_int(value, name)
         if readout not in {"sum", "mean"}:
             raise ValueError("readout must be either 'sum' or 'mean'")
         if epsilon <= 0:
@@ -578,16 +570,6 @@ def _validate_cutoff(
     distances = torch.linalg.vector_norm(pos[source] - pos[target], dim=-1)
     if bool((distances <= epsilon).any()) or bool((distances > cutoff + 1.0e-6).any()):
         raise ValueError(f"batch.{field} contains an invalid radius edge")
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-
-
-def _nonnegative_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a non-negative integer")
 
 
 __all__ = ["GemNet", "GemNetQ", "GemNetT"]

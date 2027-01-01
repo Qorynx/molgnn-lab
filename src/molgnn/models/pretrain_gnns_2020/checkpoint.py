@@ -1,21 +1,15 @@
-"""Strict loading of the official Pretrain-GNNs checkpoints.
+"""Strict loading for the four 57-tensor Pretrain-GNNs encoders.
 
-The four released chemistry artifacts are pure 57-tensor encoder state dicts
-(``torch.save(model.gnn.state_dict())``), so loading is safe under
-``weights_only=True`` after SHA-256 verification. The official
-``x_embedding2`` carries three chirality rows while the paper defines four
-categories; the loader expands it to the runtime vocabulary by copying the
-``unspecified`` row into a new ``other`` row (row index 3). Scratch remains
-the default initialization everywhere.
-"""
+The release has three chirality rows. Copy the unspecified row to initialize
+the fourth (other) category in the paper vocabulary."""
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 import torch
 
+from ...provenance import file_hash
 from .layers import (
     NUM_ATOM_TYPE,
     OFFICIAL_CHIRALITY_TAG,
@@ -38,14 +32,6 @@ EXPECTED_TENSOR_COUNT = 57
 
 class CheckpointError(ValueError):
     """Raised when an official checkpoint cannot be consumed safely."""
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest().upper()
 
 
 def resolve_checkpoint_path(
@@ -119,7 +105,7 @@ def load_pretrained_encoder(
         raise CheckpointError("no checkpoint requested")
     if not path.is_file():
         raise CheckpointError(f"checkpoint file does not exist: {path}")
-    actual_sha256 = _sha256(path)
+    actual_sha256 = file_hash(path).upper()
     if resolved_variant != "explicit":
         expected = EXPECTED_CHECKSUMS[resolved_variant]
     else:

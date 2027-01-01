@@ -22,8 +22,8 @@ from ..qm9_offsets import (
     qm9_masses,
     u0_reference,
 )
+from .layers import GaussianRBF
 from .model import PaiNN
-from .radial import GaussianRBF
 
 _FILES = {
     "src/schnetpack/__init__.py": "ef805160ca089b14924f0d5b7835c077141a8cfa73be425dccbcee6d4c62ef7f",

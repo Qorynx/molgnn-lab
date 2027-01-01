@@ -6,53 +6,12 @@ import torch
 from torch import Tensor
 
 from ..data import MolecularData
-from .base import TransformError, with_shared_geometry
+from .base import TransformError, positioned_graph
 
 
 def add_egnn_inputs(data: MolecularData) -> MolecularData:
-    """Clone a canonical graph and attach a ``pos`` ``[N, 3]`` float32 tensor.
-
-    The function never mutates the input ``data`` and never generates or
-    replaces coordinates.
-
-    .. warning::
-
-       See the module-level warning: shared ETKDG coordinates are a benchmark
-       proxy, not the DFT-optimised QM9 geometry assumed by the paper.
-    """
-
-    sample = _sample_id(data)
-    if getattr(data, "batch", None) is not None:
-        raise TransformError(
-            f"sample {sample} is already batched; EGNN inputs must be derived before batching"
-        )
-
-    x = getattr(data, "x", None)
-    if not isinstance(x, Tensor) or x.ndim != 2 or x.shape[0] < 1:
-        raise TransformError(f"sample {sample} has invalid x")
-    if x.dtype != torch.float32:
-        raise TransformError(f"sample {sample} x must be float32")
-    if not torch.isfinite(x).all():
-        raise TransformError(f"sample {sample} x must contain only finite values")
-
-    pos = getattr(data, "pos", None)
-    if pos is None:
-        data = with_shared_geometry(data)
-        pos = data.pos
-    if not isinstance(pos, Tensor):
-        raise TransformError(f"sample {sample} requires pos for EGNN")
-    if (
-        pos.shape != (x.shape[0], 3)
-        or pos.dtype != torch.float32
-        or pos.device != x.device
-        or not bool(torch.isfinite(pos).all())
-    ):
-        raise TransformError(
-            f"sample {sample} pos must have shape [N, 3] finite float32 on the node device"
-        )
-    transformed = data.clone()
-    transformed.pos = pos
-    return transformed
+    """Use the supplied coordinates and the original bond graph."""
+    return positioned_graph(data)
 
 
 def add_egnn_qm9_inputs(data: MolecularData) -> MolecularData:
@@ -75,13 +34,6 @@ def add_egnn_qm9_inputs(data: MolecularData) -> MolecularData:
     nodes = torch.arange(numbers.numel(), device=numbers.device)
     graph.egnn_edge_index = (nodes[:, None] != nodes[None, :]).nonzero().T.contiguous()
     return graph
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
 
 
 __all__ = ["add_egnn_inputs"]

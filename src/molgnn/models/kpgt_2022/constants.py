@@ -1,18 +1,8 @@
-"""Source-faithful KPGT constants, vocabulary, and default profile.
+"""KPGT vocabulary and checkpoint dimensions (KDD 2022).
 
-Provenance:
-- PAPER: "Knowledge-guided Pre-training of Graph Transformer for Molecular
-  Property Prediction" (KDD 2022).
-- OFFICIAL CODE: https://github.com/lihan97/KPGT.git revision
-  ``47dc1646c70b2138a157de481d24a1ac35d174cd`` (files ``src/data/featurizer.py``,
-  ``src/model/light.py``, and ``src/model_config.py``), Apache-2.0.
-
-The vocabulary layout, sentinel values, and feature widths replicate the
-official source so pretrained checkpoints stay loadable. Where the paper and
-the official source differ, this implementation follows the official code
-(two knowledge nodes, sparse path graph with ``path_length=5``, pre-LN,
-hidden-dim attention scale, shared virtual-path bias, GELU predictor).
-"""
+https://github.com/lihan97/KPGT.git, Apache-2.0, revision
+47dc1646c70b2138a157de481d24a1ac35d174cd, src/data/featurizer.py,
+src/model/light.py and src/model_config.py."""
 
 from __future__ import annotations
 
@@ -64,17 +54,7 @@ DEFAULT_FINGERPRINT_RADIUS_ARGS = {"minPath": 1, "maxPath": 7}
 
 
 class KPGTVocab:
-    """Unordered (atom, bond, atom) triplet vocabulary from the official source.
-
-    Layout (OFFICIAL CODE featurizer.py ``Vocab.construct``):
-
-    - bonded triplets: for ``atom_id_1 <= atom_id_2`` over ``[0, 101)``, one id
-      per bond type, ordered by atom1, then bond, then atom2;
-    - isolated atoms: ``101`` extra ids after the bonded block;
-    - one virtual id at the end.
-
-    The local table includes the virtual ID. Only the first 25,856 IDs can be masked.
-    """
+    """Unordered atom–bond–atom triplets. The virtual ID follows the 25,856 maskable tokens."""
 
     def __init__(
         self, n_atom_types: int = N_ATOM_TYPES, n_bond_types: int = N_BOND_TYPES

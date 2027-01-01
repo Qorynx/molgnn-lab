@@ -8,6 +8,8 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.utils import scatter
 
+from ..contracts import nonnegative_int, positive_int
+
 
 class EmbeddingBlock(nn.Module):
     """Construct initial messages for directed radius edges ``j -> i``.
@@ -24,9 +26,9 @@ class EmbeddingBlock(nn.Module):
         max_atomic_number: int,
     ) -> None:
         super().__init__()
-        _positive_int(num_radial, "num_radial")
-        _positive_int(hidden_dim, "hidden_dim")
-        _positive_int(max_atomic_number, "max_atomic_number")
+        positive_int(num_radial, "num_radial")
+        positive_int(hidden_dim, "hidden_dim")
+        positive_int(max_atomic_number, "max_atomic_number")
         self.num_radial = num_radial
         self.hidden_dim = hidden_dim
         self.max_atomic_number = max_atomic_number
@@ -86,7 +88,7 @@ class ResidualLayer(nn.Module):
 
     def __init__(self, hidden_dim: int) -> None:
         super().__init__()
-        _positive_int(hidden_dim, "hidden_dim")
+        positive_int(hidden_dim, "hidden_dim")
         self.hidden_dim = hidden_dim
         self.linear1 = nn.Linear(hidden_dim, hidden_dim)
         self.linear2 = nn.Linear(hidden_dim, hidden_dim)
@@ -107,14 +109,7 @@ class ResidualLayer(nn.Module):
 
 
 class InteractionBlock(nn.Module):
-    """One directional ``k -> j -> i`` interaction/update block.
-
-    ``target_rbf`` remains indexed by all directed ``j -> i`` edges.  The
-    block explicitly gathers it with ``idx_ji`` so radial modulation uses the
-    target edge distance ``d_ji``.  The supplied spherical features already
-    correspond to incoming ``d_kj``/angle pairs, keeping the two branches
-    distinct by construction.
-    """
+    """Update j → i with k → j messages. Radial weights index edges and spherical weights index triplets."""
 
     def __init__(
         self,
@@ -133,9 +128,9 @@ class InteractionBlock(nn.Module):
             (num_spherical, "num_spherical"),
             (num_radial, "num_radial"),
         ):
-            _positive_int(value, name)
-        _nonnegative_int(num_before_skip, "num_before_skip")
-        _nonnegative_int(num_after_skip, "num_after_skip")
+            positive_int(value, name)
+        nonnegative_int(num_before_skip, "num_before_skip")
+        nonnegative_int(num_after_skip, "num_after_skip")
         self.hidden_dim = hidden_dim
         self.num_bilinear = num_bilinear
         self.num_spherical = num_spherical
@@ -253,8 +248,8 @@ class OutputBlock(nn.Module):
             (hidden_dim, "hidden_dim"),
             (num_targets, "num_targets"),
         ):
-            _positive_int(value, name)
-        _nonnegative_int(num_dense_output, "num_dense_output")
+            positive_int(value, name)
+        nonnegative_int(num_dense_output, "num_dense_output")
         if output_initializer not in {"zeros", "glorot_orthogonal"}:
             raise ValueError(
                 "output_initializer must be 'zeros' or 'glorot_orthogonal'"
@@ -303,7 +298,7 @@ class OutputBlock(nn.Module):
             raise ValueError("target must have shape [E] and dtype torch.long")
         if target.device != messages.device:
             raise ValueError("target and messages must share a device")
-        _positive_int(num_nodes, "num_nodes")
+        positive_int(num_nodes, "num_nodes")
         if target.numel() and (target.min() < 0 or target.max() >= num_nodes):
             raise ValueError("target contains a node index outside [0, num_nodes)")
 
@@ -432,16 +427,6 @@ def _validate_hidden(values: Tensor, hidden_dim: int, name: str) -> None:
         raise ValueError(f"{name} must have shape [E, {hidden_dim}] and be floating")
     if not torch.isfinite(values).all():
         raise ValueError(f"{name} must contain only finite values")
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-
-
-def _nonnegative_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a non-negative integer")
 
 
 __all__ = [

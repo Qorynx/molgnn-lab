@@ -9,7 +9,7 @@ from torch_geometric.data import Batch
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import positive_int, spatial_batch
 from .constants import (
     VISNET_CUTOFF,
     VISNET_DEFAULT_HIDDEN_DIM,
@@ -70,7 +70,7 @@ class ViSNet(BaseMolecularModel):
             (num_rbf, "num_rbf"),
             (max_atomic_number, "max_atomic_number"),
         ):
-            _positive_int(value, field)
+            positive_int(value, field)
         if hidden_dim < 2:
             raise ValueError("hidden_dim must be at least 2")
         if hidden_dim % num_heads != 0:
@@ -260,41 +260,8 @@ class ViSNet(BaseMolecularModel):
     def _validate_batch(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        values = tuple(
-            getattr(batch, name, None) for name in self.required_batch_fields
-        )
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(
-                f"batch must provide {', '.join(self.required_batch_fields)} tensors"
-            )
-        atomic_number, pos, edge_index, graph_batch = values
-        assert isinstance(atomic_number, Tensor)
-        assert isinstance(pos, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(graph_batch, Tensor)
-        node_count = atomic_number.shape[0] if atomic_number.ndim == 1 else -1
-        if (
-            atomic_number.ndim != 1
-            or node_count < 1
-            or atomic_number.dtype != torch.long
-            or atomic_number.min() < 1
-            or atomic_number.max() > self.max_atomic_number
-        ):
-            raise ValueError(
-                "batch.atomic_number must contain valid element IDs with shape [N]"
-            )
-        if pos.shape != (node_count, 3) or pos.dtype != torch.float32:
-            raise ValueError("batch.pos must have shape [N, 3] and dtype torch.float32")
-        if not bool(torch.isfinite(pos).all()):
-            raise ValueError("batch.pos must contain only finite values")
-        if any(value.device != pos.device for value in values):
-            raise ValueError("all ViSNet batch tensors must share the position device")
-        num_graphs = validate_batched_molecular_graph(
-            edge_index,
-            graph_batch,
-            num_nodes=node_count,
-            device=pos.device,
-            edge_field="visnet_edge_index",
+        atomic_number, pos, edge_index, graph_batch, num_graphs = spatial_batch(
+            batch, "visnet_edge_index", self.max_atomic_number, allow_self_loops=True
         )
         self._validate_spatial_edges(pos, edge_index)
         return atomic_number, pos, edge_index, graph_batch, num_graphs
@@ -305,9 +272,6 @@ class ViSNet(BaseMolecularModel):
             raise ValueError(
                 "batch.visnet_edge_index must include one self-loop per atom"
             )
-        encoded = source * pos.shape[0] + target
-        if torch.unique(encoded).numel() != encoded.numel():
-            raise ValueError("batch.visnet_edge_index must not contain duplicate edges")
         self_loops = source == target
         self_loop_count = torch.bincount(source[self_loops], minlength=pos.shape[0])
         if not bool(torch.equal(self_loop_count, torch.ones_like(self_loop_count))):
@@ -331,11 +295,6 @@ class ViSNet(BaseMolecularModel):
             )
         if bool((distances <= VISNET_EPS).any()):
             raise ValueError("batch.visnet_edge_index contains a coincident atom pair")
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["ViSNet"]

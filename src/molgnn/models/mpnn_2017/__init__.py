@@ -1,7 +1,12 @@
 """Standalone typed-bond MPNN architecture."""
 
-from .layers import GatedGraphReadout, GRUUpdate, TypedEdgeMessage
-from .model import MPNN, MPNNDistanceBins3D
+from .model import (
+    MPNN,
+    GatedGraphReadout,
+    GRUUpdate,
+    MPNNDistanceBins3D,
+    TypedEdgeMessage,
+)
 
 __all__ = [
     "MPNN",

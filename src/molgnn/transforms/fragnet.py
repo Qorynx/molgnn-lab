@@ -1,18 +1,4 @@
-"""FragNet multi-graph view derived from a canonical :class:`MolecularData`.
-
-FragNet consumes four coupled graphs per sample:
-
-* the atom graph (the canonical graph, unchanged),
-* a fragment graph whose nodes aggregate atom features per BRICS fragment,
-* a bond graph whose nodes are the directed edges of the atom graph and whose
-  edges connect bonds that share an atom (a line graph),
-* a fragment-bond graph whose nodes are inter-fragment connections and whose
-  edges connect pairs of undirected connections sharing a fragment.
-  The EXP1s profile instead uses one node per directed fragment edge.
-
-This module only *derives* the view; the model and its registry wiring are
-added separately.
-"""
+"""FragNet atom, bond, fragment and fragment-connection graphs."""
 
 from __future__ import annotations
 
@@ -22,8 +8,9 @@ from rdkit.Chem import BRICS
 from torch import Tensor
 from torch_geometric.utils import scatter
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from .base import TransformError
+from .brics import _connected_components
 from .native_features import source_molecule
 
 # Bond-type order for the four-dimensional one-hot block in
@@ -37,23 +24,9 @@ _BOND_TYPE_ORDER: tuple[Chem.BondType, ...] = (
 
 
 def add_fragnet_inputs(data: MolecularData) -> MolecularData:
-    """Clone a canonical graph and attach its FragNet multi-graph view.
+    """Derive four coupled graphs from the canonical molecule and supplied coordinates."""
 
-    Reads ``data.smiles``, ``data.x``, ``data.edge_index``, ``data.edge_attr``
-    and supplied ``data.pos`` coordinates, then sets the following fields on
-    the returned clone:
-
-    * ``frag_index`` / ``atom_to_fragment`` / ``x_frags`` / ``frag_batch``:
-      fragment graph derived from BRICS connected components,
-    * ``edge_index_bonds_graph`` / ``edge_attr_bonds``: bond (line) graph with
-      ``cos(bond angle)`` edge features from the supplied coordinates,
-    * ``frag_connection_features`` / ``edge_index_fbonds`` /
-      ``edge_attr_fbonds``: edges between fragment connections.
-
-    All produced tensors live on the same device as ``data.x``.
-    """
-
-    sample = _sample_id(data)
+    sample = sample_id_of(data)
     if getattr(data, "batch", None) is not None:
         raise TransformError(
             f"sample {sample} is already batched; FragNet inputs must be derived before batching"
@@ -119,14 +92,7 @@ def add_fragnet_inputs(data: MolecularData) -> MolecularData:
         x_frags = torch.empty((0, x.shape[1]), dtype=torch.float32, device=device)
     frag_batch = torch.zeros(num_fragments, dtype=torch.long, device=device)
 
-    # Fragment-graph edges and fragment-connection graph.
-    # Iterate over canonical (min, max) bond pairs once. Each cross-fragment
-    # pair yields:
-    #   * one fragment-to-fragment bidirectional edge (BeginFrag ↔ EndFrag)
-    #     for the fragment-graph GAT,
-    #   * one fragment-connection node with a 6-dim feature,
-    #   * two later-emitted edges connecting pairs of connections that share
-    #     a fragment, for the fragment-bond graph.
+    # Each cut yields two directed fragment edges and one connection node.
     seen_pairs: set[tuple[int, int]] = set()
     fragment_pairs: list[tuple[int, int]] = []
     connections: list[tuple[int, int, Tensor]] = []
@@ -159,10 +125,7 @@ def add_fragnet_inputs(data: MolecularData) -> MolecularData:
         # fragment-bond-graph. The layer's fragment-graph GAT skips when empty.
         frag_index = torch.empty((2, 0), dtype=torch.long, device=device)
 
-    # Bond (line) graph.
-    # One node per directed edge of the atom graph. Two bond-nodes are linked
-    # when they share an atom; for atom i every (source-edge, target-edge) pair
-    # incident on i forms one line-graph edge.
+    # Directed bonds sharing an atom are neighbors in the line graph.
     lb_src: list[int] = []
     lb_dst: list[int] = []
     lb_atom: list[int] = []
@@ -194,11 +157,7 @@ def add_fragnet_inputs(data: MolecularData) -> MolecularData:
         sample=sample,
     )
 
-    # Fragment-connection graph (connection ↔ connection edges).
-    # The upstream builds a graph whose nodes are connections and whose edges
-    # connect pairs of connections that share a fragment. For each sharing
-    # pair (ie, ke) we emit two directed edges (ie→ke, ke→ie) with the
-    # element-wise sum of the two connections' features as the edge attribute.
+    # Connections sharing a fragment exchange the sum of their features.
     num_connections = len(connections)
     if num_connections:
         frag_connection_features = torch.stack([c[2] for c in connections], dim=0)
@@ -306,47 +265,6 @@ def _bond_angle_features(
     cosine = (first_vectors * second_vectors).sum(dim=-1) / denominator
     features[valid] = cosine.clamp(-1, 1)
     return features.unsqueeze(-1)
-
-
-def _connected_components(
-    mol: Chem.Mol,
-    cut_bonds: set[frozenset[int]],
-    *,
-    device: torch.device,
-) -> Tensor:
-    """Assign every atom to a fragment id over the graph minus the cut bonds."""
-
-    adjacency: list[list[int]] = [[] for _ in range(mol.GetNumAtoms())]
-    for bond in mol.GetBonds():
-        source = bond.GetBeginAtomIdx()
-        target = bond.GetEndAtomIdx()
-        if frozenset((source, target)) in cut_bonds:
-            continue
-        adjacency[source].append(target)
-        adjacency[target].append(source)
-
-    assignments = [-1] * mol.GetNumAtoms()
-    fragment = 0
-    for root in range(mol.GetNumAtoms()):
-        if assignments[root] >= 0:
-            continue
-        assignments[root] = fragment
-        stack = [root]
-        while stack:
-            atom = stack.pop()
-            for neighbor in adjacency[atom]:
-                if assignments[neighbor] < 0:
-                    assignments[neighbor] = fragment
-                    stack.append(neighbor)
-        fragment += 1
-    return torch.tensor(assignments, dtype=torch.long, device=device)
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
 
 
 __all__ = ["add_fragnet_inputs"]

@@ -17,6 +17,7 @@ from . import __version__
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from .config import ResolvedConfig
     from .registry import ModelSpec
 
 
@@ -37,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Validate an experiment YAML configuration.",
     )
     validate_parser.add_argument("--config", required=True, help="Path to YAML config.")
-    validate_parser.set_defaults(handler=_validate_config)
+    validate_parser.set_defaults(handler=_validate_config, error_label="Config")
 
     train_parser = subparsers.add_parser(
         "train",
@@ -54,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SPEC",
         help="Custom training strategy as module_or_path.py:top_level_callable.",
     )
-    train_parser.set_defaults(handler=_train)
+    train_parser.set_defaults(handler=_train, error_label="Train")
 
     benchmark_parser = subparsers.add_parser(
         "benchmark",
@@ -63,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     benchmark_parser.add_argument(
         "--config", required=True, help="Path to YAML config."
     )
-    benchmark_parser.set_defaults(handler=_benchmark)
+    benchmark_parser.set_defaults(handler=_benchmark, error_label="Benchmark")
     benchmark_parser.add_argument(
         "--families", nargs="+", help="Override model selection by family (union)."
     )
@@ -88,13 +89,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Validate the tuning policy and show each effective recipe before reading data.",
     )
-    tune_parser.set_defaults(handler=_benchmark, families=None, phase="tune")
+    tune_parser.set_defaults(handler=_benchmark, error_label="Benchmark", families=None)
 
     lock_parser = subparsers.add_parser(
         "lock-selection", help="Lock all completed runs in a tune campaign."
     )
     lock_parser.add_argument("--run-root", required=True)
-    lock_parser.set_defaults(handler=_lock_selection)
+    lock_parser.set_defaults(handler=_lock_selection, error_label="Selection")
 
     evaluate_parser = subparsers.add_parser(
         "evaluate-locked", help="Evaluate every run in a selection lock once."
@@ -105,7 +106,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Continue pending runs under the original selection lock.",
     )
-    evaluate_parser.set_defaults(handler=_evaluate_locked)
+    evaluate_parser.set_defaults(
+        handler=_evaluate_locked, error_label="Locked evaluation"
+    )
 
     list_parser = subparsers.add_parser(
         "list-models", help="List models and their taxonomy labels."
@@ -114,12 +117,12 @@ def build_parser() -> argparse.ArgumentParser:
     list_parser.add_argument(
         "--format", dest="output_format", choices=("text", "json"), default="text"
     )
-    list_parser.set_defaults(handler=_list_models)
+    list_parser.set_defaults(handler=_list_models, error_label="Model selection")
 
     families_parser = subparsers.add_parser(
         "list-families", help="List overlapping architecture families."
     )
-    families_parser.set_defaults(handler=_list_families)
+    families_parser.set_defaults(handler=_list_families, error_label="Model selection")
 
     describe_parser = subparsers.add_parser(
         "describe-model",
@@ -138,7 +141,9 @@ def build_parser() -> argparse.ArgumentParser:
         default="text",
         help="Output format (default: text).",
     )
-    describe_parser.set_defaults(handler=_describe_model)
+    describe_parser.set_defaults(
+        handler=_describe_model, error_label="Model description"
+    )
 
     smoke_parser = subparsers.add_parser(
         "moleculenet-smoke",
@@ -152,113 +157,89 @@ def build_parser() -> argparse.ArgumentParser:
         "--device", choices=("cpu", "cuda", "auto"), default="cpu"
     )
     smoke_parser.add_argument("--output-dir", default="runs/moleculenet_smoke")
-    smoke_parser.set_defaults(handler=_moleculenet_smoke)
+    smoke_parser.set_defaults(
+        handler=_moleculenet_smoke, error_label="MoleculeNet smoke"
+    )
 
     return parser
 
 
-def _missing_config(args: argparse.Namespace, *, command: str) -> int:
-    """Report a missing experiment configuration."""
-    print(
-        f"{command} error: config file does not exist: {args.config}", file=sys.stderr
-    )
-    return 2
-
-
 def _train(args: argparse.Namespace) -> int:
-    """Load a resolved config and execute the shared experiment runner."""
-    from .config import ConfigError, load_config
-    from .hooks import HookError, load_hook
+    from .hooks import load_hook
     from .runner import run_experiments
 
-    config_path = Path(args.config)
-    if not config_path.exists():
-        return _missing_config(args, command="Train")
-    try:
-        config = load_config(config_path)
-        featurizer_spec = getattr(args, "featurizer", None)
-        training_strategy_spec = getattr(args, "training_strategy", None)
-        featurizer = (
-            load_hook(featurizer_spec, option="--featurizer")
-            if featurizer_spec
-            else None
-        )
-        training_strategy = (
-            load_hook(training_strategy_spec, option="--training-strategy")
-            if training_strategy_spec
-            else None
-        )
-        run_dirs = run_experiments(
-            config,
-            featurizer=featurizer,
-            training_strategy=training_strategy,
-        )
-    except (ConfigError, HookError, ValueError, RuntimeError, OSError) as exc:
-        print(f"Train error: {exc}", file=sys.stderr)
-        return 2
-    for run_dir in run_dirs:
+    config = _experiment_config(args)
+    featurizer = (
+        load_hook(args.featurizer, option="--featurizer") if args.featurizer else None
+    )
+    strategy = (
+        load_hook(args.training_strategy, option="--training-strategy")
+        if args.training_strategy
+        else None
+    )
+    for run_dir in run_experiments(
+        config, featurizer=featurizer, training_strategy=strategy
+    ):
         print(f"Completed: {run_dir}")
     return 0
 
 
-def _benchmark(args: argparse.Namespace) -> int:
-    """Load one multi-model config and run its benchmark lifecycle."""
+def _experiment_config(args: argparse.Namespace) -> ResolvedConfig:
+    from .config import load_config
 
-    from .config import ConfigError, load_config
+    path = Path(args.config)
+    if not path.exists():
+        raise ValueError(f"config file does not exist: {path}")
+    return load_config(path)
+
+
+def _benchmark(args: argparse.Namespace) -> int:
     from .models.registration import register_builtin_models
     from .registry import resolve_benchmark_models
-    from .runner import _validate_selected_overrides, run_benchmark
+    from .runner import run_benchmark
 
-    config_path = Path(args.config)
-    if not config_path.exists():
-        return _missing_config(args, command="Benchmark")
-    try:
-        config = load_config(config_path)
+    config = _experiment_config(args)
+    if args.families is not None or args.dry_run:
         register_builtin_models()
-        if args.families is not None:
-            specs = resolve_benchmark_models(None, families=args.families)
-            selected = {spec.name for spec in specs}
-            config = replace(
-                config,
-                models=None,
-                model_families=tuple(args.families),
-                model_overrides=MappingProxyType(
-                    {
-                        name: override
-                        for name, override in config.model_overrides.items()
-                        if name in selected
-                    }
-                ),
-            )
-        else:
+    if args.families is not None:
+        specs = resolve_benchmark_models(None, families=args.families)
+        selected = {spec.name for spec in specs}
+        config = replace(
+            config,
+            models=None,
+            model_families=tuple(args.families),
+            model_overrides=MappingProxyType(
+                {
+                    name: override
+                    for name, override in config.model_overrides.items()
+                    if name in selected
+                }
+            ),
+        )
+
+    if args.dry_run:
+        from .run_preparation import _validate_tuning_config, preview_methods
+        from .runner import _validate_selected_overrides
+
+        if args.families is None:
             specs = resolve_benchmark_models(
                 config.models, families=config.model_families
             )
         _validate_selected_overrides(config, specs)
-        if args.dry_run:
-            from .run_preparation import _validate_tuning_config, preview_methods
+        if args.command == "tune":
+            _validate_tuning_config(config, specs, None)
+        preview = {
+            "families": config.model_families,
+            "models": [spec.name for spec in specs],
+            "methods": preview_methods(config, specs),
+        }
+        print(json.dumps(preview, indent=2))
+        return 0
 
-            if getattr(args, "phase", "exploratory") == "tune":
-                _validate_tuning_config(config, specs, None)
-            print(
-                json.dumps(
-                    {
-                        "families": config.model_families,
-                        "models": [spec.name for spec in specs],
-                        "methods": preview_methods(config, specs),
-                    },
-                    indent=2,
-                )
-            )
-            return 0
-        if getattr(args, "phase", "exploratory") == "tune":
-            result = run_benchmark(config, phase="tune", resume=args.resume)
-        else:
-            result = run_benchmark(config)
-    except (ConfigError, ValueError, RuntimeError, OSError) as exc:
-        print(f"Benchmark error: {exc}", file=sys.stderr)
-        return 2
-
+    if args.command == "tune":
+        result = run_benchmark(config, phase="tune", resume=args.resume)
+    else:
+        result = run_benchmark(config)
     for run_dir in result.completed:
         print(f"Completed: {run_dir}")
     for failure in result.failed:
@@ -276,11 +257,7 @@ def _benchmark(args: argparse.Namespace) -> int:
 def _lock_selection(args: argparse.Namespace) -> int:
     from .selection import lock_selection
 
-    try:
-        path = lock_selection(args.run_root)
-    except (ValueError, RuntimeError, OSError) as exc:
-        print(f"Selection error: {exc}", file=sys.stderr)
-        return 2
+    path = lock_selection(args.run_root)
     print(f"Locked selection: {path}")
     return 0
 
@@ -288,11 +265,7 @@ def _lock_selection(args: argparse.Namespace) -> int:
 def _evaluate_locked(args: argparse.Namespace) -> int:
     from .locked_evaluation import evaluate_locked
 
-    try:
-        result = evaluate_locked(args.selection, resume=args.resume)
-    except (ValueError, RuntimeError, OSError) as exc:
-        print(f"Locked evaluation error: {exc}", file=sys.stderr)
-        return 2
+    result = evaluate_locked(args.selection, resume=args.resume)
     print(f"Completed: {result.completed}; failed: {result.failed}")
     print(f"Evaluation: {result.summary_path}")
     return 1 if result.failed else 0
@@ -300,13 +273,9 @@ def _evaluate_locked(args: argparse.Namespace) -> int:
 
 def _validate_config(args: argparse.Namespace) -> int:
     """Validate a YAML config and print a concise result."""
-    from .config import ConfigError, load_config
+    from .config import load_config
 
-    try:
-        config = load_config(Path(args.config))
-    except ConfigError as exc:
-        print(f"Config error: {exc}", file=sys.stderr)
-        return 2
+    config = load_config(Path(args.config))
     print(
         f"Valid config: {args.config} "
         f"(experiment={config.experiment.name}, seeds={list(config.experiment.seeds)}, "
@@ -319,18 +288,12 @@ def _describe_model(args: argparse.Namespace) -> int:
     """Print a model's runtime integration contract."""
     from .methods import runtime_spec, select_method_profile
     from .models.registration import register_builtin_models
-    from .registry import RegistryError, get_model_spec
+    from .registry import get_model_spec
 
-    try:
-        # Normal package import stays lightweight; architecture modules are only
-        # imported when a user explicitly asks to inspect a model.
-        register_builtin_models()
-        spec = select_method_profile(get_model_spec(args.model), args.profile)
-        if spec.selected_profile is not None:
-            spec = runtime_spec(spec, spec.default_parameters)
-    except RegistryError as exc:
-        print(f"Model description error: {exc}", file=sys.stderr)
-        return 2
+    register_builtin_models()
+    spec = select_method_profile(get_model_spec(args.model), args.profile)
+    if spec.selected_profile is not None:
+        spec = runtime_spec(spec, spec.default_parameters)
 
     description = _runtime_model_contract(spec)
     if args.output_format == "json":
@@ -342,28 +305,23 @@ def _describe_model(args: argparse.Namespace) -> int:
 
 def _moleculenet_smoke(args: argparse.Namespace) -> int:
     """Run the small all-schema compatibility matrix."""
-    from .moleculenet_smoke import MoleculeNetSmokeError, run_moleculenet_smoke
+    from .moleculenet_smoke import run_moleculenet_smoke
 
-    try:
-        model_names = args.models
-        if args.families is not None:
-            from .models.registration import register_builtin_models
-            from .registry import resolve_benchmark_models
+    model_names = args.models
+    if args.families is not None:
+        from .models.registration import register_builtin_models
+        from .registry import resolve_benchmark_models
 
-            register_builtin_models()
-            model_names = [
-                spec.name
-                for spec in resolve_benchmark_models(None, families=args.families)
-            ]
-        result = run_moleculenet_smoke(
-            args.output_dir,
-            epochs=args.epochs,
-            device=args.device,
-            model_names=model_names,
-        )
-    except (MoleculeNetSmokeError, ValueError, RuntimeError, OSError) as exc:
-        print(f"MoleculeNet smoke error: {exc}", file=sys.stderr)
-        return 2
+        register_builtin_models()
+        model_names = [
+            spec.name for spec in resolve_benchmark_models(None, families=args.families)
+        ]
+    result = run_moleculenet_smoke(
+        args.output_dir,
+        epochs=args.epochs,
+        device=args.device,
+        model_names=model_names,
+    )
     print(f"Passed: {result.passed}; failed: {result.failed}")
     print(f"Report: {result.report_path}")
     print(f"Summary: {result.summary_path}")
@@ -379,14 +337,10 @@ def _list_families(args: argparse.Namespace) -> int:
 
 def _list_models(args: argparse.Namespace) -> int:
     from .models.registration import register_builtin_models
-    from .registry import RegistryError, available_models, resolve_benchmark_models
+    from .registry import available_models, resolve_benchmark_models
 
-    try:
-        register_builtin_models()
-        specs = resolve_benchmark_models(available_models(), families=args.families)
-    except RegistryError as exc:
-        print(f"Model selection error: {exc}", file=sys.stderr)
-        return 2
+    register_builtin_models()
+    specs = resolve_benchmark_models(available_models(), families=args.families)
     if args.output_format == "json":
         print(json.dumps([_runtime_model_contract(spec) for spec in specs], indent=2))
     else:
@@ -436,17 +390,11 @@ def _format_model_description(description: dict[str, object]) -> str:
         "Optional batch fields: "
         + _format_inline_items(description["optional_batch_fields"])
     )
-    lines.append(
-        "Graph transform: "
-        + _format_optional_value(description["graph_transform_name"])
-    )
+    lines.append(f"Graph transform: {description['graph_transform_name'] or '<none>'}")
     lines.append(f"Prediction reducer: {description['prediction_reducer_name']}")
     lines.append(f"Geometry requirement: {description['geometry_requirement']}")
     lines.append(f"Geometry role: {description['geometry_role']}")
-    benchmark_enabled = description["benchmark_enabled"]
-    if not isinstance(benchmark_enabled, bool):
-        raise TypeError("benchmark_enabled must be a boolean")
-    lines.append(f"Benchmark enabled: {str(benchmark_enabled).lower()}")
+    lines.append(f"Benchmark enabled: {str(description['benchmark_enabled']).lower()}")
     lines.append(f"Benchmark order: {description['benchmark_order']}")
     taxonomy = description["taxonomy"]
     if isinstance(taxonomy, dict):
@@ -458,15 +406,9 @@ def _format_model_description(description: dict[str, object]) -> str:
 
 
 def _format_inline_items(values: object) -> str:
-    """Render an item list without leaking Python list syntax into text output."""
     if not isinstance(values, list) or not values:
         return "<none>"
     return ", ".join(str(value) for value in values)
-
-
-def _format_optional_value(value: object) -> str:
-    """Render absent optional runtime fields consistently."""
-    return "<none>" if value is None else str(value)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -479,6 +421,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         return int(handler(args))
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"{args.error_label} error: {exc}", file=sys.stderr)
+        return 2
     except Exception:
         logger.exception("Unexpected error")
         return 1

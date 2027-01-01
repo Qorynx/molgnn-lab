@@ -10,6 +10,7 @@ from torch import Tensor, nn
 from torch_geometric.data import Batch
 
 from ..base import BaseMolecularModel
+from ..contracts import batch_tensors
 from .checkpoint import bundled_checkpoint_path, load_himol_encoder
 from .layers import HiMolEncoder
 
@@ -93,61 +94,43 @@ class HiMol(BaseMolecularModel):
             self.pretrained_metadata["variant"] = pretrained_variant
 
     def encode_nodes(self, batch: Batch) -> Tensor:
-        node_attr, edge_index, edge_attr, _, _ = _runtime_fields(batch)
-        return self.gnn(node_attr, edge_index, edge_attr)
-
-    def encode_graph(self, batch: Batch) -> Tensor:
-        node_attr, _, _, graph_batch, graph_node_index = _runtime_fields(batch)
-        node_representation = self.encode_nodes(batch)
-        num_graphs = _validate_graph_indices(
-            graph_batch, graph_node_index, num_nodes=node_attr.shape[0]
-        )
-        if graph_node_index.shape[0] != num_graphs:
-            raise ValueError("HiMol requires exactly one graph node per molecule")
-        return node_representation[graph_node_index]
-
-    def forward(self, batch: Batch) -> Tensor:
-        return self.graph_pred_linear(self.encode_graph(batch))
-
-
-def _runtime_fields(batch: Batch) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
-    values = tuple(
-        getattr(batch, name, None)
-        for name in (
+        fields = (
             "himol_node_attr",
             "himol_edge_index",
             "himol_edge_attr",
             "himol_batch",
             "himol_graph_node_index",
         )
-    )
-    if not all(isinstance(value, Tensor) for value in values):
-        raise ValueError("batch is missing HiMol hierarchy tensors")
-    node_attr, edge_index, edge_attr, graph_batch, graph_node_index = values
-    assert isinstance(node_attr, Tensor) and isinstance(edge_index, Tensor)
-    assert isinstance(edge_attr, Tensor) and isinstance(graph_batch, Tensor)
-    assert isinstance(graph_node_index, Tensor)
-    if graph_batch.dtype != node_attr.dtype or graph_batch.shape != (
-        node_attr.shape[0],
-    ):
-        raise ValueError("himol_batch must be a long graph id for every hierarchy node")
-    return node_attr, edge_index, edge_attr, graph_batch, graph_node_index
+        node_attr, edge_index, edge_attr, graph_batch, _ = batch_tensors(batch, fields)
+        if graph_batch.dtype != node_attr.dtype or graph_batch.shape != (
+            node_attr.shape[0],
+        ):
+            raise ValueError(
+                "himol_batch must be a long graph id for every hierarchy node"
+            )
+        return self.gnn(node_attr, edge_index, edge_attr)
 
+    def encode_graph(self, batch: Batch) -> Tensor:
+        nodes = self.encode_nodes(batch)
+        graph_batch, graph_nodes = batch.himol_batch, batch.himol_graph_node_index
+        if graph_batch.dtype != torch.long or graph_nodes.dtype != torch.long:
+            raise ValueError("HiMol batch and graph-node indices must have dtype long")
+        if graph_nodes.ndim != 1 or not graph_nodes.numel():
+            raise ValueError("himol_graph_node_index must contain one index per graph")
+        if graph_nodes.min() < 0 or graph_nodes.max() >= nodes.size(0):
+            raise ValueError("himol_graph_node_index references a missing node")
+        num_graphs = int(graph_batch.max().item()) + 1
+        if graph_nodes.numel() != num_graphs:
+            raise ValueError("HiMol requires exactly one graph node per molecule")
+        if not torch.equal(
+            graph_batch[graph_nodes],
+            torch.arange(num_graphs, device=graph_nodes.device),
+        ):
+            raise ValueError("HiMol graph nodes do not align with himol_batch")
+        return nodes[graph_nodes]
 
-def _validate_graph_indices(
-    graph_batch: Tensor, graph_nodes: Tensor, *, num_nodes: int
-) -> int:
-    if graph_batch.dtype != torch.long or graph_nodes.dtype != torch.long:
-        raise ValueError("HiMol batch and graph-node indices must have dtype long")
-    if graph_nodes.ndim != 1 or graph_nodes.numel() < 1:
-        raise ValueError("himol_graph_node_index must contain one index per graph")
-    if int(graph_nodes.min()) < 0 or int(graph_nodes.max()) >= num_nodes:
-        raise ValueError("himol_graph_node_index references a missing node")
-    num_graphs = int(graph_batch.max().item()) + 1
-    expected = torch.arange(num_graphs, dtype=torch.long, device=graph_nodes.device)
-    if not (graph_batch[graph_nodes] == expected).all():
-        raise ValueError("HiMol graph nodes do not align with himol_batch")
-    return num_graphs
+    def forward(self, batch: Batch) -> Tensor:
+        return self.graph_pred_linear(self.encode_graph(batch))
 
 
 __all__ = ["HiMol"]

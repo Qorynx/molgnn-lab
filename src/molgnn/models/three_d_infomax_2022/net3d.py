@@ -1,23 +1,7 @@
-"""Net3D: distance-only invariant complete-graph encoder for pretraining.
+"""Distance-only Net3D from models/net3d.py at 5cd32629c690e119bcae8726acedefdb0aa037fc.
 
-Provenance: ``OFFICIAL CODE`` revision ``5cd32629c690e119bcae8726acedefdb0aa037fc``
-(``models/net3d.py``). Contract kept from the source:
-
-- complete directed graph without self-loops is built by the model-owned
-  collator; this module only consumes ``edge_index`` and distances;
-- inputs are coordinates/distances plus ONE learned constant node vector —
-  atomic numbers are deliberately never used so the 3-D branch cannot
-  shortcut mutual information with chemical identity;
-- Fourier distance encoding uses four powers of two and appends the raw
-  distance (9 channels for the official profile);
-- each layer updates edge states additively and gates messages through a
-  learned sigmoid soft-edge network;
-- checkpoint profile: hidden 20, one propagation layer, ``mean`` node
-  reduction, min/max/mean readout, output 256.
-
-Distances are invariant to translation/rotation/reflection and the readouts
-are permutation invariant, matching the paper's design.
-"""
+All nodes share one learned input so the 3D branch cannot infer chemical
+identity directly from atomic numbers."""
 
 from __future__ import annotations
 

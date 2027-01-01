@@ -2,15 +2,129 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
 from torch import Tensor, nn
+from torch.nn import Parameter
 from torch.nn import functional as F
+from torch.nn.init import _calculate_fan_in_and_fan_out, zeros_
 from torch_geometric.data import Batch
 from torch_geometric.nn import GATConv, global_max_pool
+from torch_geometric.nn.conv.message_passing import MessagePassing
+from torch_geometric.typing import Adj, OptTensor
+from torch_geometric.utils import softmax as pyg_softmax
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
-from .layers import GATEConv, ResGATBlock
+from ..contracts import molecular_batch, positive_int
+
+
+def _glorot(tensor: Tensor | None) -> None:
+    """In-place Xavier-uniform initialization (matches PyG's ``glorot_`` helper)."""
+
+    if tensor is None:
+        return
+    fan_in, fan_out = _calculate_fan_in_and_fan_out(tensor)
+    bound = math.sqrt(6.0 / (fan_in + fan_out))
+    with torch.no_grad():
+        tensor.uniform_(-bound, bound)
+
+
+def _zeros(tensor: Tensor | None) -> None:
+    """In-place zero initialization."""
+
+    if tensor is None:
+        return
+    zeros_(tensor)
+
+
+class GATEConv(MessagePassing):
+    """Single-head attention with the source edge-feature projection."""
+
+    def __init__(
+        self,
+        in_channels: int,
+        out_channels: int,
+        edge_dim: int,
+        dropout: float = 0.0,
+    ) -> None:
+        super().__init__(aggr="add", node_dim=0)
+        positive_int(in_channels, "in_channels")
+        positive_int(out_channels, "out_channels")
+        positive_int(edge_dim, "edge_dim")
+        if not 0 <= dropout < 1:
+            raise ValueError("dropout must be in [0, 1)")
+
+        self.dropout = float(dropout)
+        self.att_l = Parameter(torch.empty(1, out_channels))
+        self.att_r = Parameter(torch.empty(1, in_channels))
+        self.lin1 = nn.Linear(in_channels + edge_dim, out_channels, bias=False)
+        self.lin2 = nn.Linear(out_channels, out_channels, bias=False)
+        self.bias = Parameter(torch.empty(out_channels))
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        _glorot(self.att_l)
+        _glorot(self.att_r)
+        _glorot(self.lin1.weight)
+        _glorot(self.lin2.weight)
+        _zeros(self.bias)
+
+    def forward(self, x: Tensor, edge_index: Adj, edge_attr: Tensor) -> Tensor:
+        out = self.propagate(edge_index, x=x, edge_attr=edge_attr)
+        out = out + self.bias
+        return out
+
+    def message(
+        self,
+        x_j: Tensor,
+        x_i: Tensor,
+        edge_attr: Tensor,
+        index: Tensor,
+        ptr: OptTensor,
+        size_i: int | None,
+    ) -> Tensor:
+        x_j = F.leaky_relu_(self.lin1(torch.cat([x_j, edge_attr], dim=-1)))
+        alpha_j = (x_j * self.att_l).sum(dim=-1)
+        alpha_i = (x_i * self.att_r).sum(dim=-1)
+        alpha = alpha_j + alpha_i
+        alpha = F.leaky_relu_(alpha)
+        alpha = pyg_softmax(alpha, index, ptr, size_i)
+        alpha = F.dropout(alpha, p=self.dropout, training=self.training)
+        return self.lin2(x_j) * alpha.unsqueeze(-1)
+
+
+class ResGATBlock(nn.Module):
+    """Two ``GATConv`` layers with ReLU between, consuming bond features.
+
+    Mirrors ``models.basic_block.py::BasicBlock`` from the upstream 2023-ResGAT
+    paper. Uses PyG's standard ``GATConv`` (same as upstream).
+    """
+
+    def __init__(
+        self,
+        in_dim: int,
+        out_dim: int,
+        edge_dim: int,
+    ) -> None:
+        super().__init__()
+
+        positive_int(in_dim, "in_dim")
+        positive_int(out_dim, "out_dim")
+        positive_int(edge_dim, "edge_dim")
+
+        self.in_dim = in_dim
+        self.out_dim = out_dim
+        self.edge_dim = edge_dim
+
+        self.conv1 = GATConv(in_dim, out_dim, edge_dim=edge_dim)
+        self.conv2 = GATConv(out_dim, out_dim, edge_dim=edge_dim)
+        self.relu = nn.ReLU()
+
+    def forward(self, x: Tensor, edge_index: Tensor, edge_attr: Tensor) -> Tensor:
+        out = self.relu(self.conv1(x, edge_index, edge_attr))
+        out = self.relu(self.conv2(out, edge_index, edge_attr))
+        return out
 
 
 class _PredictionHead(nn.Module):
@@ -31,18 +145,7 @@ class _PredictionHead(nn.Module):
 
 
 class ResGAT(BaseMolecularModel):
-    """Residual Graph Attention Network (Nguyen-Vo et al., Memetic Computing 2024).
-
-    Architecture: an input ``GATConv`` projects atom features into a hidden
-    representation; ``num_blocks`` block sets (each with multiple ``ResGATBlock``s)
-    progressively transform the hidden state; a global max-pool and a 3-layer MLP
-    head produce one scalar per task per graph.
-
-    Two shortcut types (per the paper):
-      * Within a block set, the residual is the identity (dimensions match).
-      * The first block of a block set uses a ``GATConv`` shortcut that handles
-        the dimension change between block sets.
-    """
+    """Residual graph attention with a projection between blocks of different widths."""
 
     required_batch_fields = ("x", "edge_index", "edge_attr", "batch")
     shortcut_slope = 0.2
@@ -67,15 +170,15 @@ class ResGAT(BaseMolecularModel):
             (num_targets, "num_targets"),
             (hidden_dim, "hidden_dim"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         for n in num_blocks:
-            _positive_int(n, "num_blocks entry")
+            positive_int(n, "num_blocks entry")
         if embed_sizes is None:
             embed_sizes = (hidden_dim,) * len(num_blocks)
         if len(embed_sizes) != len(num_blocks):
             raise ValueError("embed_sizes must have the same length as num_blocks")
         for v in embed_sizes:
-            _positive_int(v, "embed_sizes entry")
+            positive_int(v, "embed_sizes entry")
         if embed_sizes[-1] < 2:
             raise ValueError("the final embed_sizes entry must be at least 2")
 
@@ -123,7 +226,6 @@ class ResGAT(BaseMolecularModel):
 
         self.relu = nn.ReLU()
 
-        # Final heads: global max-pool then one independent 3-layer MLP per task.
         final_dim = embed_sizes[-1]
         self.task_heads = nn.ModuleList(
             _PredictionHead(final_dim, self.activate_second) for _ in range(num_targets)
@@ -132,12 +234,15 @@ class ResGAT(BaseMolecularModel):
     def forward(self, batch: Batch) -> Tensor:
         """Return raw regression values or binary classification logits."""
 
-        x, edge_index, edge_attr, graph_batch, num_graphs = self._validate_batch(batch)
+        x, edge_index, edge_attr, graph_batch, num_graphs = molecular_batch(
+            batch,
+            self.atom_dim,
+            self.bond_dim,
+            fields=self.required_batch_fields,
+            allow_self_loops=True,
+        )
 
-        # Initial projection.
         x = self.relu(self.input_conv(x, edge_index, edge_attr))
-
-        # Block sets with between-block / within-block residuals.
         for blocks, shortcut in zip(self.block_sets, self.shortcut_gats, strict=True):
             for blk_idx, block in enumerate(blocks):
                 residual = (
@@ -150,62 +255,5 @@ class ResGAT(BaseMolecularModel):
         graph_repr = global_max_pool(x, graph_batch, size=num_graphs)
         return torch.cat([head(graph_repr) for head in self.task_heads], dim=-1)
 
-    def _validate_batch(
-        self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        """Validate tensors, fetch them, and return canonical inputs."""
 
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
-        x, edge_index, edge_attr, graph_batch = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(graph_batch, Tensor)
-
-        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(
-                f"batch.x must have shape [N, {self.atom_dim}] with N >= 1"
-            )
-        if x.dtype != torch.float32 or not torch.isfinite(x).all():
-            raise ValueError("batch.x must contain finite torch.float32 values")
-        if (
-            edge_index.ndim != 2
-            or edge_index.shape[0] != 2
-            or edge_index.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.edge_index must have shape [2, E] and dtype torch.long"
-            )
-        if edge_attr.shape != (edge_index.shape[1], self.bond_dim):
-            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
-        if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError("batch.edge_attr must contain finite torch.float32 values")
-        if edge_index.shape[1] and (
-            edge_index.min().item() < 0 or edge_index.max().item() >= x.shape[0]
-        ):
-            raise ValueError("batch.edge_index contains an invalid node index")
-        if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
-            raise ValueError("batch.batch must have shape [N] and dtype torch.long")
-        if any(value.device != x.device for value in values):
-            raise ValueError("all ResGAT batch tensors must be on the same device")
-
-        num_graphs = validate_batched_molecular_graph(
-            edge_index,
-            graph_batch,
-            num_nodes=x.shape[0],
-            device=x.device,
-            edge_field="edge_index",
-            forbid_self_loops=False,
-        )
-        return x, edge_index, edge_attr, graph_batch, num_graphs
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
-
-
-__all__ = ["ResGAT"]
+__all__ = ["GATEConv", "ResGAT", "ResGATBlock"]

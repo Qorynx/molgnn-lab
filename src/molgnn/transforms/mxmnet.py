@@ -7,7 +7,7 @@ from typing import Any
 import torch
 from torch import Tensor
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from ..models.mxmnet_2020.constants import MXMNET_GLOBAL_CUTOFF
 from .base import TransformError, geometry_is_proxy, with_shared_geometry
 
@@ -34,7 +34,7 @@ class MXMNetData(MolecularData):
 def add_mxmnet_inputs(data: MolecularData, *, release: bool = False) -> MXMNetData:
     """Attach MXMNet topology while preserving canonical graph fields."""
 
-    sample = _sample_id(data)
+    sample = sample_id_of(data)
     if getattr(data, "batch", None) is not None:
         raise TransformError(
             f"sample {sample} is already batched; MXMNet inputs must be built before batching"
@@ -48,9 +48,6 @@ def add_mxmnet_inputs(data: MolecularData, *, release: bool = False) -> MXMNetDa
         pos = data.pos
     edge_index = getattr(data, "edge_index", None)
     _validate_inputs(atomic_number, pos, edge_index, sample=sample)
-    assert isinstance(atomic_number, Tensor)
-    assert isinstance(pos, Tensor)
-    assert isinstance(edge_index, Tensor)
 
     local_edge_index = _bidirected_local_graph(
         edge_index, num_nodes=atomic_number.shape[0]
@@ -226,13 +223,6 @@ def _pair_tensor(
     if not first:
         return torch.empty((2, 0), dtype=torch.long, device=device)
     return torch.stack((torch.cat(first), torch.cat(second)), dim=0).contiguous()
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
 
 
 __all__ = ["MXMNetData", "add_mxmnet_inputs"]

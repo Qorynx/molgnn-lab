@@ -54,18 +54,7 @@ def compute_torsions(
     *,
     exact_zero: bool = False,
 ) -> Tensor:
-    """Return ``[Q]`` cyclic dihedral angles ``phi`` in ``(0, 2*pi]``.
-
-    For each base triplet ``k -> j -> i``, all incoming edges ``k_n -> j``
-    with ``k_n != i`` are candidates.  Every candidate's signed dihedral from
-    the reference plane ``(j, i, k)`` to the candidate plane ``(j, i, k_n)``
-    is computed, wrapped to ``(0, 2*pi]``, and the *minimum* positive value is
-    selected per triplet (the official DIG ``reduce='min'`` behavior).
-
-    A degenerate plane (collinear reference or candidate) yields a finite
-    ``2*pi`` fallback; the ``torch.where`` guard prevents NaN gradient
-    propagation through exact ``atan2(0, 0)``.
-    """
+    """Compute cyclic dihedrals in (0, 2π]. Degenerate planes use the 2π fallback."""
 
     idx_kj, idx_ji = triplet_edge_index
     triplet_id, candidate_edge = torsion_pair_index

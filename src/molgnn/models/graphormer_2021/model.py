@@ -10,7 +10,13 @@ from torch import Tensor, nn
 from torch_geometric.data import Batch
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import (
+    batch_tensors,
+    positive_int,
+    positive_ints,
+    validate_batched_molecular_graph,
+    validate_dropout,
+)
 from .constants import (
     ATOM_FEATURE_COUNT,
     ATOM_FEATURE_VOCAB_SIZES,
@@ -183,25 +189,25 @@ class Graphormer(BaseMolecularModel):
             (max_path_length, "max_path_length"),
             (spatial_pos_max, "spatial_pos_max"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if ffn_dim is not None:
-            _positive_int(ffn_dim, "ffn_dim")
+            positive_int(ffn_dim, "ffn_dim")
         if hidden_dim % num_heads:
             raise ValueError("hidden_dim must be divisible by num_heads")
-        _dropout(dropout)
+        validate_dropout(dropout)
         if not isinstance(pre_layernorm, bool) or not isinstance(
             embedding_layernorm, bool
         ):
             raise ValueError("pre_layernorm and embedding_layernorm must be booleans")
         if (
-            tuple(_positive_ints(atom_feature_vocab_sizes, "atom_feature_vocab_sizes"))
+            positive_ints(atom_feature_vocab_sizes, "atom_feature_vocab_sizes")
             != ATOM_FEATURE_VOCAB_SIZES
         ):
             raise ValueError(
                 "Graphormer requires the canonical categorical atom feature vocabulary"
             )
         if (
-            tuple(_positive_ints(bond_feature_vocab_sizes, "bond_feature_vocab_sizes"))
+            positive_ints(bond_feature_vocab_sizes, "bond_feature_vocab_sizes")
             != BOND_FEATURE_VOCAB_SIZES
         ):
             raise ValueError(
@@ -359,10 +365,7 @@ class Graphormer(BaseMolecularModel):
         Tensor,
         int,
     ]:
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
+        values = batch_tensors(batch, self.required_batch_fields)
         (
             x,
             edge_index,
@@ -377,7 +380,6 @@ class Graphormer(BaseMolecularModel):
             path_edge_type,
             graph_batch,
         ) = values
-        assert all(isinstance(value, Tensor) for value in values)
         if (
             x.ndim != 2
             or x.shape[0] < 1
@@ -559,29 +561,6 @@ def _validate_path_lengths(
         raise ValueError(
             "Graphormer path records must contain one edge per shortest-path hop"
         )
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-
-
-def _positive_ints(value: Sequence[int], name: str) -> tuple[int, ...]:
-    if isinstance(value, (str, bytes)):
-        raise ValueError(f"{name} must be a sequence of positive integers")
-    result = tuple(value)
-    for item in result:
-        _positive_int(item, name)
-    return result
-
-
-def _dropout(value: float) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (float, int))
-        or not 0 <= value < 1
-    ):
-        raise ValueError("dropout must be in [0, 1)")
 
 
 __all__ = ["Graphormer"]

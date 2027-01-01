@@ -8,6 +8,7 @@ are implemented separately in ``native.py`` and selected by source profiles.
 
 from __future__ import annotations
 
+import math
 from abc import ABC
 from collections.abc import Callable
 
@@ -15,11 +16,91 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 from torch_geometric.data import Batch
-from torch_geometric.nn import global_add_pool, global_max_pool, global_mean_pool
+from torch_geometric.nn import (
+    MessagePassing,
+    global_add_pool,
+    global_max_pool,
+    global_mean_pool,
+)
+from torch_geometric.utils import add_self_loops, degree
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
-from .layers import GCNConv, GINEConv
+from ..contracts import molecular_batch, positive_int
+
+
+class GINEConv(MessagePassing):
+    """MolCLR GIN with additive edge features and zero bond features for self-loops."""
+
+    def __init__(self, emb_dim: int, edge_dim: int) -> None:
+        super().__init__()
+        self.emb_dim = emb_dim
+        self.edge_dim = edge_dim
+        self.edge_embedding = nn.Linear(edge_dim, emb_dim)
+        self.mlp = nn.Sequential(
+            nn.Linear(emb_dim, 2 * emb_dim),
+            nn.ReLU(inplace=True),
+            nn.Linear(2 * emb_dim, emb_dim),
+        )
+
+    def forward(self, x: Tensor, edge_index: Tensor, edge_attr: Tensor) -> Tensor:
+        edge_index = add_self_loops(edge_index, num_nodes=x.size(0))[0]
+        self_loop_attr = torch.zeros(
+            x.size(0), self.edge_dim, dtype=edge_attr.dtype, device=edge_attr.device
+        )
+        edge_attr = torch.cat([edge_attr, self_loop_attr], dim=0)
+        edge_embeddings = self.edge_embedding(edge_attr)
+        return self.propagate(edge_index, x=x, edge_attr=edge_embeddings)
+
+    def message(self, x_j: Tensor, edge_attr: Tensor) -> Tensor:
+        return x_j + edge_attr
+
+    def update(self, aggr_out: Tensor) -> Tensor:
+        return self.mlp(aggr_out)
+
+
+class GCNConv(MessagePassing):
+    """Normalize MolCLR messages by degree and incorporate bond features."""
+
+    def __init__(self, emb_dim: int, edge_dim: int) -> None:
+        super().__init__()
+        self.emb_dim = emb_dim
+        self.edge_dim = edge_dim
+        self.weight = nn.Parameter(torch.empty(emb_dim, emb_dim))
+        self.bias = nn.Parameter(torch.empty(emb_dim))
+        self.edge_embedding = nn.Linear(edge_dim, emb_dim)
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        stdv = math.sqrt(6.0 / (self.emb_dim + self.emb_dim))
+        self.weight.data.uniform_(-stdv, stdv)
+        self.bias.data.fill_(0)
+
+    def forward(self, x: Tensor, edge_index: Tensor, edge_attr: Tensor) -> Tensor:
+        edge_index = add_self_loops(edge_index, num_nodes=x.size(0))[0]
+        self_loop_attr = torch.zeros(
+            x.size(0), self.edge_dim, dtype=edge_attr.dtype, device=edge_attr.device
+        )
+        edge_attr = torch.cat([edge_attr, self_loop_attr], dim=0)
+        edge_embeddings = self.edge_embedding(edge_attr)
+        edge_index, edge_weight = self.gcn_norm(edge_index, x.size(0))
+        x = x @ self.weight
+        out = self.propagate(
+            edge_index, x=x, edge_attr=edge_embeddings, edge_weight=edge_weight
+        )
+        return out + self.bias
+
+    def gcn_norm(self, edge_index: Tensor, num_nodes: int) -> tuple[Tensor, Tensor]:
+        """Return ``(edge_index, norm)`` with symmetric degree normalization."""
+        row, col = edge_index
+        deg = degree(col, num_nodes=num_nodes)
+        deg_inv_sqrt = deg.pow(-0.5)
+        deg_inv_sqrt[deg_inv_sqrt == float("inf")] = 0
+        edge_weight = deg_inv_sqrt[row] * deg_inv_sqrt[col]
+        return edge_index, edge_weight
+
+    def message(self, x_j: Tensor, edge_attr: Tensor, edge_weight: Tensor) -> Tensor:
+        return edge_weight.view(-1, 1) * (x_j + edge_attr)
+
 
 _POOL_FUNCTIONS: dict[str, Callable[..., Tensor]] = {
     "mean": global_mean_pool,
@@ -61,7 +142,7 @@ class _MolCLRBase(BaseMolecularModel, ABC):
             (feat_dim, "feat_dim"),
             (num_layer, "num_layer"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if pool not in _POOLS:
             raise ValueError(f"pool must be one of {'|'.join(_POOLS)}; got {pool!r}")
         if (
@@ -79,9 +160,7 @@ class _MolCLRBase(BaseMolecularModel, ABC):
         self.num_layer = num_layer
         self.drop_ratio = float(drop_ratio)
 
-        # Upstream encodes atom types / bond types into small embedding
-        # tables; the lab's canonical continuous features use linear
-        # projections instead.
+        # Canonical continuous features use projections in place of categorical embedding tables.
         self.atom_proj = nn.Linear(atom_dim, emb_dim)
         self.convs = nn.ModuleList(
             [self._conv_class(emb_dim, self.bond_dim) for _ in range(num_layer)]
@@ -90,9 +169,6 @@ class _MolCLRBase(BaseMolecularModel, ABC):
             [nn.BatchNorm1d(emb_dim) for _ in range(num_layer)]
         )
         self.pool = _POOL_FUNCTIONS[pool]
-        # Readout projection after pooling, then the supervised head.  Raw
-        # logits come out of the head: binary classification pairs with
-        # BCE-with-logits, so no Sigmoid is applied.
         self.feat_lin = nn.Linear(emb_dim, feat_dim)
         self.pred_head = nn.Sequential(
             nn.Linear(feat_dim, feat_dim),
@@ -104,7 +180,9 @@ class _MolCLRBase(BaseMolecularModel, ABC):
     def forward(self, batch: Batch) -> Tensor:
         """Return raw regression values or binary classification logits."""
 
-        x, edge_index, edge_attr, graph_batch, _num_graphs = self._validate_batch(batch)
+        x, edge_index, edge_attr, graph_batch, _num_graphs = molecular_batch(
+            batch, self.atom_dim, self.bond_dim, allow_self_loops=True
+        )
 
         h = self.atom_proj(x)
         h = self._apply_message_passing(h, edge_index, edge_attr)
@@ -130,60 +208,6 @@ class _MolCLRBase(BaseMolecularModel, ABC):
                 h = F.dropout(F.relu(h), self.drop_ratio, training=self.training)
         return h
 
-    def _validate_batch(
-        self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
-        """Validate the homogeneous mol-graph batch tensors."""
-
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
-        x, edge_index, edge_attr, graph_batch = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(graph_batch, Tensor)
-
-        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(
-                f"batch.x must have shape [N, {self.atom_dim}] with N >= 1"
-            )
-        if x.dtype != torch.float32 or not torch.isfinite(x).all():
-            raise ValueError("batch.x must contain finite torch.float32 values")
-        if (
-            edge_index.ndim != 2
-            or edge_index.shape[0] != 2
-            or edge_index.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.edge_index must have shape [2, E] and dtype torch.long"
-            )
-        if edge_attr.shape != (edge_index.shape[1], self.bond_dim):
-            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
-        if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError("batch.edge_attr must contain finite torch.float32 values")
-        if edge_index.shape[1] and (
-            edge_index.min().item() < 0 or edge_index.max().item() >= x.shape[0]
-        ):
-            raise ValueError("batch.edge_index contains an invalid node index")
-        if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
-            raise ValueError("batch.batch must have shape [N] and dtype torch.long")
-        if any(value.device != x.device for value in values):
-            raise ValueError("all MolCLR batch tensors must be on the same device")
-
-        # The conv layers inject self-loops internally, so input self-loops are
-        # neither expected nor forbidden here.
-        num_graphs = validate_batched_molecular_graph(
-            edge_index,
-            graph_batch,
-            num_nodes=x.shape[0],
-            device=x.device,
-            edge_field="edge_index",
-            forbid_self_loops=False,
-        )
-        return x, edge_index, edge_attr, graph_batch, num_graphs
-
 
 class MolCLRGIN(_MolCLRBase):
     """MolCLR's GIN backbone (Hu et al. GINEConv) for supervised fine-tuning."""
@@ -197,9 +221,4 @@ class MolCLRGCN(_MolCLRBase):
     _conv_class = GCNConv
 
 
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
-
-
-__all__ = ["MolCLRGCN", "MolCLRGIN"]
+__all__ = ["GCNConv", "GINEConv", "MolCLRGCN", "MolCLRGIN"]

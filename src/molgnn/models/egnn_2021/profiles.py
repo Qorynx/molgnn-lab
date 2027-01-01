@@ -12,7 +12,7 @@ from ...objectives import LossTerm, ObjectiveDefinition, ObjectiveResult
 from ...tasks import RegressionTaskAdapter, TaskAdapter, transform_targets
 from ..base import BaseMolecularModel, ModelTrainingOutput
 from ..contracts import validate_batched_molecular_graph
-from .layers import EGCL
+from .model import EGCL
 
 _FILES = {
     "main_qm9.py": "ca9bcbf782ce1b5b0f90b456ced30ad8dacc1f0947629f77886b118d8c6b4463",

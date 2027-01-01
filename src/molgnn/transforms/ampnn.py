@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from ..featurizer import BOND_TYPE_VOCAB, CANONICAL_FEATURE_SCHEMA_V1
 from .base import TransformError
 
@@ -14,18 +14,11 @@ _CANONICAL_TYPED_BOND_DIM = AMPNN_EDGE_TYPE_COUNT + 1
 
 
 def add_ampnn_edge_types(data: MolecularData) -> MolecularData:
-    """Return a clone with source-style four-way AMPNN bond labels.
-
-    The bundled AMPNN implementation selects separate message and attention
-    networks for single, double, triple, and aromatic covalent bonds.  The
-    canonical featurizer stores those four values followed by an unknown
-    bucket; unknown relations are deliberately rejected rather than silently
-    being mapped to one of the source relation networks.
-    """
+    """Encode single, double, triple and aromatic bonds for the four AMPNN relation networks."""
 
     edge_index = getattr(data, "edge_index", None)
     edge_attr = getattr(data, "edge_attr", None)
-    sample = _sample_id(data)
+    sample = sample_id_of(data)
     if (
         not isinstance(edge_index, Tensor)
         or edge_index.ndim != 2
@@ -60,13 +53,6 @@ def add_ampnn_edge_types(data: MolecularData) -> MolecularData:
         bond_type_block[:, :AMPNN_EDGE_TYPE_COUNT], dim=-1
     ).to(dtype=torch.long)
     return transformed
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
 
 
 __all__ = ["AMPNN_EDGE_TYPE_COUNT", "add_ampnn_edge_types"]

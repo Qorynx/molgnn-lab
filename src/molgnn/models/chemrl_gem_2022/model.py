@@ -11,7 +11,7 @@ from torch_geometric.data import Batch
 from torch_geometric.nn import global_mean_pool
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import batch_tensors, positive_int, validate_batched_molecular_graph
 from .constants import (
     ATOM_EMBED_SIZES,
     BOND_ANGLE_CENTERS,
@@ -44,8 +44,8 @@ class GeoGNNEncoder(nn.Module):
         readout: str = "mean",
     ) -> None:
         super().__init__()
-        _positive_int(embed_dim, "embed_dim")
-        _positive_int(layer_num, "layer_num")
+        positive_int(embed_dim, "embed_dim")
+        positive_int(layer_num, "layer_num")
         if not 0 <= float(dropout_rate) < 1:
             raise ValueError("dropout_rate must be in [0, 1)")
         if readout != "mean":
@@ -186,7 +186,7 @@ class ChemRLGEM(BaseMolecularModel):
     ) -> None:
         super().__init__()
         del atom_dim, bond_dim
-        _positive_int(num_targets, "num_targets")
+        positive_int(num_targets, "num_targets")
         if pooling != "mean":
             raise ValueError("ChemRL-GEM currently supports mean pooling only")
         if pretrained_variant not in {"none", "classification", "regression"}:
@@ -200,8 +200,8 @@ class ChemRLGEM(BaseMolecularModel):
             dropout_rate=dropout,
             readout=pooling,
         )
-        _positive_int(head_layers, "head_layers")
-        _positive_int(head_hidden_dim, "head_hidden_dim")
+        positive_int(head_layers, "head_layers")
+        positive_int(head_hidden_dim, "head_hidden_dim")
         if head_layers not in {2, 3}:
             raise ValueError("head_layers must be 2 or 3")
         if not 0 <= float(head_dropout) < 1:
@@ -230,11 +230,6 @@ class ChemRLGEM(BaseMolecularModel):
             self.initialization = "pretrained"
 
     def forward(self, batch: Batch) -> Tensor:
-        values = tuple(
-            getattr(batch, name, None) for name in self.required_batch_fields
-        )
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError("batch is missing ChemRL-GEM tensors")
         (
             atom_attr,
             edge_index,
@@ -243,8 +238,7 @@ class ChemRLGEM(BaseMolecularModel):
             angle_edge_index,
             bond_angle,
             graph_batch,
-        ) = values
-        assert all(isinstance(value, Tensor) for value in values)
+        ) = batch_tensors(batch, self.required_batch_fields)
         node_repr, _, graph_repr = self.encoder(
             atom_attr,
             edge_index,
@@ -333,11 +327,6 @@ def _validate_encoder_inputs(
         torch.isfinite(bond_angle).all()
     ):
         raise ValueError("ChemRL-GEM geometry features must be finite")
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
 
 
 def _default_checkpoint(variant: str) -> Path:

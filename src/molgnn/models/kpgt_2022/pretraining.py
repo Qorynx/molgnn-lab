@@ -1,22 +1,7 @@
-"""KPGT knowledge-guided pretraining objectives and tiny training helpers.
+"""KPGT corruption and token, fingerprint and descriptor losses.
 
-Provenance: ``OFFICIAL CODE`` revision ``47dc1646c70b2138a157de481d24a1ac35d174cd``
-(``src/data/collator.py``, ``src/trainer/pretrain_trainer.py``,
-``scripts/train_kpgt.py``). Contract replicated:
-
-- 25,856 predicted token classes plus one virtual ID used only for input;
-- 50% of real/isolated line-nodes selected balanced per token type;
-- the collator masks floor(0.8 * candidates), replaces floor(0.1 / 0.9 *
-  remaining) with a different type and keeps the rest;
-- 50% fingerprint bits flipped and 50% descriptor values overwritten with
-  Uniform(0,1) using the official base rates;
-- predictions cover the full fingerprint/descriptor vectors and every
-  selected token; loss ``(token CE + fp BCE-with-logits + md MSE) / 3``;
-- gradient-norm clipping at 5.
-
-Corruption uses a PyTorch generator in place of the original NumPy random stream.
-This module never touches the shared Trainer lifecycle.
-"""
+Based on src/data/collator.py, src/trainer/pretrain_trainer.py and scripts/train_kpgt.py
+at 47dc1646c70b2138a157de481d24a1ac35d174cd. Sampling uses a PyTorch generator."""
 
 from __future__ import annotations
 
@@ -64,15 +49,7 @@ def mask_line_nodes(
     begin_end: Tensor | None = None,
     bond_attr: Tensor | None = None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
-    """Official BERT-style corruption over batched line-nodes.
-
-    Returns ``(mask, sl_labels, begin_end, bond_attr, indicators)`` where
-    mask values follow the official encoding (1 masked, 2 replaced, 3 kept,
-    else untouched), ``sl_labels`` holds the original token ids of every
-    selected node, and the feature/indicator tensors are replaced clones when
-    pre-replacement applies (official copies ``begin_end``/``edge``/``vavn``
-    of a random differently-labelled valid node).
-    """
+    """Sample by token type, then mask, replace or retain candidate line-nodes."""
 
     device = indicators.device
     valid_positions = torch.nonzero(indicators <= 0, as_tuple=False).flatten()

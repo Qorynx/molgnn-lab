@@ -7,6 +7,7 @@ import math
 import torch
 from torch import Tensor, nn
 
+from ..contracts import positive_int
 from .constants import VISNET_CUTOFF, VISNET_NUM_RBF
 
 
@@ -36,7 +37,7 @@ class ExpNormalSmearing(nn.Module):
         trainable: bool = False,
     ) -> None:
         super().__init__()
-        _positive_int(num_rbf, "num_rbf")
+        positive_int(num_rbf, "num_rbf")
         if not isinstance(cutoff, (float, int)) or cutoff <= 0:
             raise ValueError("cutoff must be positive")
         self.cutoff = float(cutoff)
@@ -88,7 +89,7 @@ class GaussianSmearing(nn.Module):
         trainable: bool = False,
     ) -> None:
         super().__init__()
-        _positive_int(num_rbf, "num_rbf")
+        positive_int(num_rbf, "num_rbf")
         if num_rbf < 2:
             raise ValueError("num_rbf must be at least 2 for Gaussian smearing")
         if not isinstance(cutoff, (float, int)) or cutoff <= 0:
@@ -142,11 +143,6 @@ def build_radial_basis(
     if name == "gauss":
         return GaussianSmearing(cutoff=cutoff, num_rbf=num_rbf, trainable=trainable)
     raise ValueError("rbf_type must be either 'expnorm' or 'gauss'")
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = [

@@ -15,16 +15,11 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.utils import scatter, softmax
 
+from ..contracts import nonnegative_int, positive_int, validate_dropout
+
 
 class SELUFeedForward(nn.Module):
-    """The source FFNN: AlphaDropout, bias-free Linear layers, and SELU.
-
-    ``hidden_dims`` gives the hidden layers explicitly.  This avoids the
-    source implementation's ambiguous ``depth`` convention while preserving
-    its exact layer order: dropout before every linear layer, SELU only after
-    hidden layers, and normal weight initialization with
-    ``std=sqrt(1 / fan_in)``.
-    """
+    """Bias-free SELU network with AlphaDropout and fan-in weight scaling."""
 
     def __init__(
         self,
@@ -36,11 +31,11 @@ class SELUFeedForward(nn.Module):
         bias: bool = False,
     ) -> None:
         super().__init__()
-        _positive_int(input_dim, "input_dim")
-        _positive_int(output_dim, "output_dim")
+        positive_int(input_dim, "input_dim")
+        positive_int(output_dim, "output_dim")
         if not isinstance(bias, bool):
             raise ValueError("bias must be a boolean")
-        _validate_dropout(dropout)
+        validate_dropout(dropout)
         normalized_hidden_dims = _hidden_dims(hidden_dims)
 
         layer_dims = (input_dim, *normalized_hidden_dims, output_dim)
@@ -152,9 +147,9 @@ class GatedGraphGather(nn.Module):
         value_dropout: float = 0.0,
     ) -> None:
         super().__init__()
-        _positive_int(hidden_node_dim, "hidden_node_dim")
-        _positive_int(input_node_dim, "input_node_dim")
-        _positive_int(output_dim, "output_dim")
+        positive_int(hidden_node_dim, "hidden_node_dim")
+        positive_int(input_node_dim, "input_node_dim")
+        positive_int(output_dim, "output_dim")
         self.hidden_node_dim = hidden_node_dim
         self.input_node_dim = input_node_dim
         self.output_dim = output_dim
@@ -207,18 +202,8 @@ def _hidden_dims(hidden_dims: Sequence[int]) -> tuple[int, ...]:
         raise ValueError("hidden_dims must be a sequence of positive integers")
     normalized = tuple(hidden_dims)
     for index, hidden_dim in enumerate(normalized):
-        _positive_int(hidden_dim, f"hidden_dims[{index}]")
+        positive_int(hidden_dim, f"hidden_dims[{index}]")
     return normalized
-
-
-def _validate_dropout(dropout: float) -> None:
-    if (
-        isinstance(dropout, bool)
-        or not isinstance(dropout, (float, int))
-        or not math.isfinite(float(dropout))
-        or not 0 <= dropout < 1
-    ):
-        raise ValueError("dropout must be a finite value in [0, 1)")
 
 
 def _validate_segment_inputs(
@@ -239,7 +224,7 @@ def _validate_segment_inputs(
         raise ValueError("index must have one entry per value row")
     if index.device != values.device:
         raise ValueError("index and values must be on the same device")
-    _nonnegative_int(num_segments, "num_segments")
+    nonnegative_int(num_segments, "num_segments")
     if index.numel() and (index.min().item() < 0 or index.max().item() >= num_segments):
         raise ValueError("index contains a segment outside [0, num_segments)")
 
@@ -278,21 +263,11 @@ def _validate_gather_inputs(
         raise ValueError("graph_batch must have shape [N] and dtype torch.long")
     if graph_batch.device != hidden_nodes.device:
         raise ValueError("graph_batch and hidden_nodes must be on the same device")
-    _nonnegative_int(num_graphs, "num_graphs")
+    nonnegative_int(num_graphs, "num_graphs")
     if graph_batch.numel() and (
         graph_batch.min().item() < 0 or graph_batch.max().item() >= num_graphs
     ):
         raise ValueError("graph_batch contains a graph outside [0, num_graphs)")
-
-
-def _nonnegative_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{field} must be a non-negative integer")
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = [

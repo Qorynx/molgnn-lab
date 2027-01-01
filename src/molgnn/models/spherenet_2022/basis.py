@@ -1,19 +1,4 @@
-"""Physical bases for SphereNet: radial, circular and full spherical.
-
-The three representations follow the paper indexing (Liu et al., ICLR 2022):
-
-- ``Psi(d)``           width ``N``: trainable sine radial expansion with the
-  smooth polynomial cutoff envelope.
-- ``Psi(d, theta)``    width ``L*N``: spherical Bessel ``j_l`` paired with the
-  real harmonic ``Y_l0``, ``l = 0..L-1``, ``n = 0..N-1``.
-- ``Psi(d, theta, phi)`` width ``L^2*N``: every real harmonic ``Y_lm``,
-  ``m = -l..+l``, paired with the Bessel radial function of the *same degree*
-  ``l``.
-
-The discrete spherical-Bessel roots and harmonic normalizers are constructed
-once (SciPy at construction time); every forward operation is pure PyTorch and
-uses stable recurrences so first and second coordinate derivatives are finite.
-"""
+"""SphereNet radial, circular and spherical bases with stable derivatives near zero."""
 
 from __future__ import annotations
 
@@ -21,6 +6,9 @@ import math
 
 import torch
 from torch import Tensor, nn
+
+from ..contracts import positive_float, positive_int
+from ..spherical_basis import spherical_bessel, spherical_bessel_roots
 
 
 class Envelope(nn.Module):
@@ -55,8 +43,8 @@ class RadialBasis(nn.Module):
         envelope_exponent: int = 5,
     ) -> None:
         super().__init__()
-        _positive_int(num_radial, "num_radial")
-        _positive_float(cutoff, "cutoff")
+        positive_int(num_radial, "num_radial")
+        positive_float(cutoff, "cutoff")
         self.num_radial = num_radial
         self.cutoff = float(cutoff)
         self.envelope = Envelope(envelope_exponent)
@@ -93,15 +81,15 @@ class CircularBasis(nn.Module):
         cutoff: float,
     ) -> None:
         super().__init__()
-        _positive_int(num_spherical, "num_spherical")
-        _positive_int(num_radial, "num_radial")
-        _positive_float(cutoff, "cutoff")
+        positive_int(num_spherical, "num_spherical")
+        positive_int(num_radial, "num_radial")
+        positive_float(cutoff, "cutoff")
         self.num_spherical = num_spherical
         self.num_radial = num_radial
         self.cutoff = float(cutoff)
-        roots, normalizers = _spherical_bessel_roots(num_spherical, num_radial)
-        self.register_buffer("roots", roots)
-        self.register_buffer("normalizers", normalizers)
+        roots, normalizers = spherical_bessel_roots(num_spherical, num_radial)
+        self.register_buffer("roots", roots.clone())
+        self.register_buffer("normalizers", normalizers.clone())
         self._normalizers = _harmonic_normalizers(num_spherical)
 
     @property
@@ -122,7 +110,7 @@ class CircularBasis(nn.Module):
         blocks: list[Tensor] = []
         for order in range(self.num_spherical):
             args = scaled * self.roots[order]
-            radial = self.normalizers[order] * _spherical_bessel(order, args)
+            radial = self.normalizers[order] * spherical_bessel(order, args)
             angular = self._normalizers[(order, 0)] * legendre[order][0]
             blocks.append(radial * angular.unsqueeze(-1))
         return torch.cat(blocks, dim=-1)
@@ -143,15 +131,15 @@ class TorsionBasis(nn.Module):
         cutoff: float,
     ) -> None:
         super().__init__()
-        _positive_int(num_spherical, "num_spherical")
-        _positive_int(num_radial, "num_radial")
-        _positive_float(cutoff, "cutoff")
+        positive_int(num_spherical, "num_spherical")
+        positive_int(num_radial, "num_radial")
+        positive_float(cutoff, "cutoff")
         self.num_spherical = num_spherical
         self.num_radial = num_radial
         self.cutoff = float(cutoff)
-        roots, normalizers = _spherical_bessel_roots(num_spherical, num_radial)
-        self.register_buffer("roots", roots)
-        self.register_buffer("normalizers", normalizers)
+        roots, normalizers = spherical_bessel_roots(num_spherical, num_radial)
+        self.register_buffer("roots", roots.clone())
+        self.register_buffer("normalizers", normalizers.clone())
         self._normalizers = _harmonic_normalizers(num_spherical)
 
     @property
@@ -180,7 +168,7 @@ class TorsionBasis(nn.Module):
         legendre = _associated_legendre_table(cos_theta, self.num_spherical - 1, sine)
         radial = [
             self.normalizers[order]
-            * _spherical_bessel(order, scaled * self.roots[order])
+            * spherical_bessel(order, scaled * self.roots[order])
             for order in range(self.num_spherical)
         ]
         blocks: list[Tensor] = []
@@ -258,127 +246,6 @@ def _associated_legendre_table(
     return table
 
 
-def _spherical_bessel_roots(
-    num_spherical: int,
-    num_radial: int,
-) -> tuple[Tensor, Tensor]:
-    """Normalized positive roots ``j_l(beta_ln) = 0`` via SciPy at construction."""
-
-    try:
-        import numpy as np
-        from scipy.optimize import brentq
-        from scipy.special import spherical_jn
-    except ImportError as exc:  # pragma: no cover - exercised without extra
-        raise RuntimeError(
-            "SphereNet requires SciPy when constructing its spherical basis; "
-            "install molgnn-lab[spherenet]."
-        ) from exc
-
-    roots = np.empty((num_spherical, num_radial), dtype=np.float64)
-    normalizers = np.empty_like(roots)
-    for order in range(num_spherical):
-        if order == 0:
-            order_roots = np.arange(1, num_radial + 1, dtype=np.float64) * math.pi
-        else:
-            order_roots = _positive_spherical_bessel_roots(
-                order, num_radial, brentq, spherical_jn, np
-            )
-        roots[order] = order_roots
-        next_order = spherical_jn(order + 1, order_roots)
-        normalizers[order] = np.sqrt(2.0 / np.square(next_order))
-    return (
-        torch.from_numpy(roots.astype(np.float32)),
-        torch.from_numpy(normalizers.astype(np.float32)),
-    )
-
-
-def _positive_spherical_bessel_roots(
-    order: int,
-    count: int,
-    brentq: object,
-    spherical_jn: object,
-    np: object,
-):
-    """Numerically find the first positive roots without an import-time table."""
-
-    upper = (count + order / 2 + 2) * math.pi
-    roots: list[float] = []
-    while len(roots) < count:
-        samples = max(1_024, math.ceil(upper * 64))
-        grid = np.linspace(1e-7, upper, samples, dtype=np.float64)
-        values = spherical_jn(order, grid)
-        sign_changes = np.flatnonzero(values[:-1] * values[1:] < 0)
-        roots = []
-        for index in sign_changes:
-            left = float(grid[index])
-            right = float(grid[index + 1])
-            root = float(brentq(lambda value: spherical_jn(order, value), left, right))
-            if not roots or abs(root - roots[-1]) > 1e-8:
-                roots.append(root)
-            if len(roots) == count:
-                break
-        if len(roots) < count:
-            upper *= 2
-    return np.asarray(roots, dtype=np.float64)
-
-
-def _spherical_bessel(order: int, values: Tensor) -> Tensor:
-    """Evaluate ``j_l`` with stable behavior around the origin.
-
-    A short power series covers small arguments; Miller's downward recurrence
-    covers everything else.  Both paths are pure torch operations.
-    """
-
-    if values.numel() == 0:
-        return values
-    small = values.abs() < 0.5
-    series = _spherical_bessel_series(order, values)
-
-    calculation_dtype = (
-        torch.float64
-        if values.dtype in {torch.float16, torch.float32}
-        else values.dtype
-    )
-    calculation_values = values.to(dtype=calculation_dtype)
-    safe_values = torch.where(
-        small, torch.ones_like(calculation_values), calculation_values
-    )
-    max_argument = int(torch.ceil(safe_values.detach().abs().max()).item())
-    start_order = max(order + 32, max_argument + 32)
-
-    following = torch.zeros_like(safe_values)
-    current = torch.ones_like(safe_values)
-    selected: Tensor | None = current if order == start_order else None
-    for degree in range(start_order, 0, -1):
-        previous = (2 * degree + 1) * current / safe_values - following
-        if degree - 1 == order:
-            selected = previous
-        following, current = current, previous
-    assert selected is not None
-    j0 = torch.sin(safe_values) / safe_values
-    regular = selected * j0 / current
-    return torch.where(small, series, regular.to(dtype=values.dtype))
-
-
-def _spherical_bessel_series(order: int, values: Tensor) -> Tensor:
-    """Stable power series for ``j_l`` over small arguments."""
-
-    term = values.pow(order) / _odd_double_factorial(2 * order + 1)
-    series = term
-    squared = values.square()
-    for term_index in range(1, 12):
-        term = term * (-squared / (2 * term_index * (2 * order + 2 * term_index + 1)))
-        series = series + term
-    return series
-
-
-def _odd_double_factorial(value: int) -> float:
-    result = 1
-    for factor in range(value, 0, -2):
-        result *= factor
-    return float(result)
-
-
 def _validate_vector(values: Tensor, name: str) -> None:
     if (
         not isinstance(values, Tensor)
@@ -388,21 +255,6 @@ def _validate_vector(values: Tensor, name: str) -> None:
         raise ValueError(f"{name} must have shape [Q] and be a floating tensor")
     if not torch.isfinite(values).all():
         raise ValueError(f"{name} must contain only finite values")
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-
-
-def _positive_float(value: float, name: str) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (float, int))
-        or not math.isfinite(float(value))
-        or value <= 0
-    ):
-        raise ValueError(f"{name} must be a finite positive number")
 
 
 __all__ = [

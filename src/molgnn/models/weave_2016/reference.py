@@ -7,8 +7,9 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 from torch_geometric.data import Batch
 
+from ..contracts import positive_ints
 from .layers import GaussianHistogramReadout, WeaveModule
-from .model import WeaveInputs, _positive_widths
+from .model import WeaveInputs
 
 
 class _ReferenceNorm(nn.BatchNorm1d):
@@ -106,8 +107,8 @@ class DeepChemWeave(WeaveInputs):
         predictor_hidden_dims: Sequence[int] = (2000, 100),
     ) -> None:
         super().__init__()
-        widths = _positive_widths(predictor_hidden_dims, "predictor_hidden_dims")
-        _positive_widths(
+        widths = positive_ints(predictor_hidden_dims, "predictor_hidden_dims")
+        positive_ints(
             (num_weave_modules, hidden_dim, graph_feature_dim, num_targets),
             "Weave dimensions",
         )

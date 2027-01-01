@@ -1,5 +1,5 @@
 """EGNN 2021 architecture package."""
 
-from .model import EGNN
+from .model import EGCL, EGNN
 
-__all__ = ["EGNN"]
+__all__ = ["EGCL", "EGNN"]

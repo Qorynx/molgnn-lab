@@ -11,6 +11,7 @@ from torch_geometric.data import Batch
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel, ModelTrainingOutput
+from ..contracts import positive_int
 from .basis import AngleRBF, DistanceRBF, ShrinkDistanceRBF
 from .constants import (
     HMGNN_CUTOFF,
@@ -101,7 +102,7 @@ class HMGNN(BaseMolecularModel):
             (num_angular, "num_angular"),
             (max_atomic_number, "max_atomic_number"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if not isinstance(cutoff, (float, int)) or cutoff <= 0:
             raise ValueError("cutoff must be positive")
         if abs(float(cutoff) - HMGNN_CUTOFF) > 1e-12:
@@ -352,11 +353,6 @@ def _index_range(index: Tensor, upper: int, name: str) -> None:
         upper < 1 or bool((index < 0).any()) or bool((index >= upper).any())
     ):
         raise ValueError(f"{name} contains an out-of-range index")
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
 
 
 __all__ = ["HMGNN", "HMGNNComponents"]

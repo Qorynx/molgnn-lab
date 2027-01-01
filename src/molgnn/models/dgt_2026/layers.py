@@ -61,17 +61,7 @@ class DGTAttention(nn.Module):
         e_val: Tensor,
         attn_mask: Tensor,
     ) -> Tensor:
-        """Attend over a padded dense batch.
-
-        Args:
-            h: ``[B, N, dim_h]`` node features.
-            e_att: ``[B, N, N, dim_h]`` attention bias.
-            e_val: ``[B, N, N, dim_h]`` value bias.
-            attn_mask: ``[B, N, N]`` boolean mask (False = padding).
-
-        Returns:
-            ``[B, N, dim_h]`` updated features.
-        """
+        """Attend over dense nodes [B, N, H] using edge states [B, N, N, H]."""
 
         batch, num_nodes, _ = h.shape
         q = self.Q(h).view(batch, num_nodes, self.num_heads, self.head_dim)
@@ -155,14 +145,7 @@ class DGTLayer(nn.Module):
 
     @staticmethod
     def _apply_norm(norm: nn.BatchNorm1d, x: Tensor) -> Tensor:
-        """BatchNorm with a train-mode fallback for single-row streams.
-
-        ``nn.BatchNorm1d`` requires more than one row in training mode.  A
-        one-row stream (single-atom molecule, single-bond bond graph) is
-        normalized with the running statistics instead — numerically the same
-        as an eval-mode pass for that call.  Empty streams pass through and
-        two-or-more-row streams keep the plain BatchNorm behavior.
-        """
+        """Use running BatchNorm statistics for a single training row."""
 
         if x.shape[0] == 0:
             return x

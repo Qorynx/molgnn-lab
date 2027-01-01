@@ -10,7 +10,13 @@ from torch import Tensor, nn
 from torch_geometric.data import Batch
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import (
+    batch_tensors,
+    positive_int,
+    positive_ints,
+    validate_batched_molecular_graph,
+    validate_dropout,
+)
 from .constants import (
     ATOM_FEATURE_COUNT,
     ATOM_FEATURE_VOCAB_SIZES,
@@ -63,18 +69,7 @@ class _TransformerMEncoderLayer(nn.Module):
 
 
 class TransformerM(BaseMolecularModel):
-    """Transformer-M with explicit 2D topology and optional 3D geometry.
-
-    The model consumes categorical atom features derived by the
-    ``transformer_m_inputs`` transform.  Shortest-path and multi-hop edge
-    records are packed sparsely in the PyG batch and rebuilt into one dense
-    attention-bias matrix per molecule.  This keeps model-specific dense
-    batching out of the shared data container.
-
-    The scalar prediction head reads the virtual graph token.  The optional
-    denoising task from the pretraining repository is intentionally outside
-    the shared single-output task contract.
-    """
+    """Molecular Transformer with topological attention bias and an optional 3D channel."""
 
     @staticmethod
     def uses_geometry(parameters) -> bool:
@@ -123,18 +118,18 @@ class TransformerM(BaseMolecularModel):
             (max_path_length, "max_path_length"),
             (num_gaussians, "num_gaussians"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if hidden_dim % num_heads:
             raise ValueError("hidden_dim must be divisible by num_heads")
-        _dropout(dropout)
-        vocab_sizes = _positive_ints(
+        validate_dropout(dropout)
+        vocab_sizes = positive_ints(
             atom_feature_vocab_sizes, "atom_feature_vocab_sizes"
         )
         if len(vocab_sizes) != ATOM_FEATURE_COUNT:
             raise ValueError(
                 f"atom_feature_vocab_sizes must contain {ATOM_FEATURE_COUNT} entries"
             )
-        if tuple(vocab_sizes) != ATOM_FEATURE_VOCAB_SIZES:
+        if vocab_sizes != ATOM_FEATURE_VOCAB_SIZES:
             raise ValueError(
                 "Transformer-M currently requires the canonical categorical feature vocabulary"
             )
@@ -379,10 +374,7 @@ class TransformerM(BaseMolecularModel):
         Tensor | None,
         int,
     ]:
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
+        values = batch_tensors(batch, self.required_batch_fields)
         (
             x,
             edge_index,
@@ -397,18 +389,6 @@ class TransformerM(BaseMolecularModel):
             path_type,
             graph_batch,
         ) = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(categorical_x, Tensor)
-        assert isinstance(in_degree, Tensor)
-        assert isinstance(out_degree, Tensor)
-        assert isinstance(pair_index, Tensor)
-        assert isinstance(spatial_pos, Tensor)
-        assert isinstance(path_index, Tensor)
-        assert isinstance(path_step, Tensor)
-        assert isinstance(path_type, Tensor)
-        assert isinstance(graph_batch, Tensor)
         if x.ndim != 2 or x.shape[0] < 1 or x.dtype != torch.float32:
             raise ValueError("batch.x must be a non-empty float32 tensor")
         if edge_attr.ndim != 2 or edge_attr.shape[0] != edge_index.shape[1]:
@@ -561,29 +541,6 @@ def _validate_paths(
             or path_type.max() > BOND_TYPE_COUNT
         ):
             raise ValueError("Transformer-M path records contain invalid values")
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-
-
-def _positive_ints(value: Sequence[int], name: str) -> tuple[int, ...]:
-    if isinstance(value, (str, bytes)):
-        raise ValueError(f"{name} must be a sequence of positive integers")
-    result = tuple(value)
-    for item in result:
-        _positive_int(item, name)
-    return result
-
-
-def _dropout(value: float) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (float, int))
-        or not 0 <= value < 1
-    ):
-        raise ValueError("dropout must be in [0, 1)")
 
 
 def _probabilities(value: Sequence[float]) -> tuple[float, float, float]:

@@ -1,13 +1,4 @@
-"""Explicit pretrained-backbone loading for KPGT.
-
-Official checkpoints (Figshare ``base.pth``) store a plain
-``LiGhTPredictor.state_dict()`` from the DGL implementation; the downstream
-predictor heads are replaced at fine-tuning time in the official workflow,
-so only backbone weights are consumed here. Scratch initialization stays the
-default: loading happens exclusively through an explicit path. The internal
-official artifact is stored at ``pretrained/kpgt_2022/base.pth`` and
-documented by its adjacent manifest.
-"""
+"""Load the KPGT base.pth backbone from a supplied path."""
 
 from __future__ import annotations
 
@@ -142,13 +133,7 @@ def infer_checkpoint_profile(state: dict[str, Tensor]) -> dict[str, int]:
 
 
 def load_pretrained_backbone(model: KPGT, path: str | Path) -> dict[str, object]:
-    """Load official backbone weights into a downstream :class:`KPGT`.
-
-    Only an explicit caller-provided ``path`` is read. The loader strips
-    ``module.`` prefixes, validates every remaining key and shape against the
-    target model, skips the three official pretraining heads (replaced at
-    downstream time), and refuses partial backbone loads.
-    """
+    """Require all backbone weights and skip the replaced pretraining heads."""
 
     state = _load_raw_state(path)
     profile = infer_checkpoint_profile(state)

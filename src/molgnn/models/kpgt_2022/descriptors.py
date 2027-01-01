@@ -14,14 +14,8 @@ Provenance and attribution:
   fragment definitions from RDKit 2021.09.2 (Data/FragmentDescriptors.csv)
   and the noncentral F CDF backend of SciPy 1.7.3.
 
-Semantics replicated from the official code:
-
-- every value passes through its fitted scipy.stats CDF and is clipped to
-  ``[0, 1]``;
-- descriptors without normalization, failed computations, or non-finite
-  results collapse to ``0.0`` exactly like ``applyNormalizedFunc``;
-- NaN inputs are replaced by ``0.0`` after normalization (official dataset
-  loading uses ``np.where(np.isnan(md), 0, md)``).
+The fitted CDF is clipped to [0, 1]. Missing distributions, failed
+calculations and non-finite values map to zero as in applyNormalizedFunc.
 """
 
 from __future__ import annotations

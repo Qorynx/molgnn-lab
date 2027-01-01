@@ -14,14 +14,7 @@ from .layers import JK_MODES, RUNTIME_CHIRALITY_TAG, MolecularGNN, jk_output_dim
 
 
 class PretrainGNNs(BaseMolecularModel):
-    """Official ``GNN_graphpred`` contract with a raw multi-task head.
-
-    Scratch initialization is the default. A pretrained encoder loads only
-    when ``pretrained_variant`` names one of the pinned official artifacts or
-    ``pretrained_checkpoint`` gives an explicit path; both never load the
-    auxiliary pretraining heads because the official checkpoints contain the
-    pure encoder state dict.
-    """
+    """GNN_graphpred with an optional pretrained encoder and a fresh multitask head."""
 
     PRETRAINED_VARIANTS = (
         "none",

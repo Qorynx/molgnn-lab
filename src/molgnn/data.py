@@ -12,13 +12,21 @@ if TYPE_CHECKING:
     from .featurizer import FeatureSchema
 
 
-class MolecularData(Data):
-    """PyG sample produced by the canonical molecular featurizer.
+# Local indices in each field refer to columns of the corresponding edge table.
+_INDEX_TABLES = {
+    "chemrl_gem_angle_edge_index": "chemrl_gem_edge_index",
+    "dimenet_triplet_edge_index": "dimenet_edge_index",
+    "spherenet_triplet_edge_index": "spherenet_edge_index",
+    "gemnet_reverse_edge_index": "gemnet_edge_index",
+    "gemnet_triplet_edge_index": "gemnet_edge_index",
+    "gemnet_quadruplet_edge_index": "gemnet_edge_index",
+    "gemnet_quadruplet_interaction_index": "gemnet_interaction_edge_index",
+    "hmgnn_body_edge_index": "hmgnn_body_atom_index",
+}
 
-    Validation is provided by :func:`validate_molecular_data`; this class
-    intentionally keeps the shared data container thin so model code can
-    consume standard PyG fields.
-    """
+
+class MolecularData(Data):
+    """PyG molecule with model-specific batching offsets."""
 
     x: Tensor  # pyright: ignore[reportIncompatibleMethodOverride]
     edge_index: Tensor  # pyright: ignore[reportIncompatibleMethodOverride]
@@ -120,84 +128,22 @@ class MolecularData(Data):
             return self.trimnet_x.size(0)
         if key == "reverse_edge_index":
             return self.edge_index.shape[1]
-        if key == "chemrl_gem_angle_edge_index":
-            gem_edge_index = getattr(self, "chemrl_gem_edge_index", None)
-            if not isinstance(gem_edge_index, Tensor):
-                raise ValueError(
-                    "MolecularData requires chemrl_gem_edge_index to batch "
-                    "chemrl_gem_angle_edge_index"
-                )
-            return gem_edge_index.shape[1]
-        if key == "dimenet_triplet_edge_index":
-            dimenet_edge_index = getattr(self, "dimenet_edge_index", None)
-            if not isinstance(dimenet_edge_index, Tensor):
-                raise ValueError(
-                    "MolecularData requires dimenet_edge_index to batch "
-                    "dimenet_triplet_edge_index"
-                )
-            return dimenet_edge_index.shape[1]
-        if key == "spherenet_triplet_edge_index":
-            spherenet_edge_index = getattr(self, "spherenet_edge_index", None)
-            if not isinstance(spherenet_edge_index, Tensor):
-                raise ValueError(
-                    "MolecularData requires spherenet_edge_index to batch "
-                    "spherenet_triplet_edge_index"
-                )
-            return spherenet_edge_index.shape[1]
+        if key in _INDEX_TABLES:
+            field = _INDEX_TABLES[key]
+            table = getattr(self, field, None)
+            if not isinstance(table, Tensor):
+                raise ValueError(f"MolecularData requires {field} to batch {key}")
+            return table.shape[1]
         if key == "spherenet_torsion_pair_index":
-            # Row 0 references the local triplet list, row 1 the local edge
-            # list, so the increment differs per row.
-            spherenet_edge_index = getattr(self, "spherenet_edge_index", None)
-            spherenet_triplet_edge_index = getattr(
-                self, "spherenet_triplet_edge_index", None
-            )
-            if not isinstance(spherenet_edge_index, Tensor) or not isinstance(
-                spherenet_triplet_edge_index, Tensor
-            ):
+            # Row 0 indexes triplets, row 1 indexes edges.
+            triplets = getattr(self, "spherenet_triplet_edge_index", None)
+            edges = getattr(self, "spherenet_edge_index", None)
+            if not isinstance(triplets, Tensor) or not isinstance(edges, Tensor):
                 raise ValueError(
                     "MolecularData requires spherenet_edge_index and "
-                    "spherenet_triplet_edge_index to batch "
-                    "spherenet_torsion_pair_index"
+                    "spherenet_triplet_edge_index to batch spherenet_torsion_pair_index"
                 )
-            return torch.tensor(
-                [
-                    [int(spherenet_triplet_edge_index.shape[1])],
-                    [int(spherenet_edge_index.shape[1])],
-                ],
-                dtype=torch.long,
-            )
-        if key in {"gemnet_reverse_edge_index", "gemnet_triplet_edge_index"}:
-            gemnet_edge_index = getattr(self, "gemnet_edge_index", None)
-            if not isinstance(gemnet_edge_index, Tensor):
-                raise ValueError(
-                    f"MolecularData requires gemnet_edge_index to batch {key}"
-                )
-            return gemnet_edge_index.shape[1]
-        if key == "gemnet_quadruplet_edge_index":
-            gemnet_edge_index = getattr(self, "gemnet_edge_index", None)
-            if not isinstance(gemnet_edge_index, Tensor):
-                raise ValueError(
-                    "MolecularData requires gemnet_edge_index to batch gemnet_quadruplet_edge_index"
-                )
-            return gemnet_edge_index.shape[1]
-        if key == "gemnet_quadruplet_interaction_index":
-            interaction_edge_index = getattr(
-                self, "gemnet_interaction_edge_index", None
-            )
-            if not isinstance(interaction_edge_index, Tensor):
-                raise ValueError(
-                    "MolecularData requires gemnet_interaction_edge_index to batch "
-                    "gemnet_quadruplet_interaction_index"
-                )
-            return interaction_edge_index.shape[1]
-        if key == "hmgnn_body_edge_index":
-            body_atom_index = getattr(self, "hmgnn_body_atom_index", None)
-            if not isinstance(body_atom_index, Tensor):
-                raise ValueError(
-                    "MolecularData requires hmgnn_body_atom_index to batch "
-                    "hmgnn_body_edge_index"
-                )
-            return body_atom_index.shape[1]
+            return torch.tensor([[triplets.size(1)], [edges.size(1)]], dtype=torch.long)
         if key == "atom_to_fragment":
             return (
                 int(value.max().item()) + 1
@@ -216,8 +162,7 @@ class MolecularData(Data):
                 self.edge_index.shape[1] if isinstance(self.edge_index, Tensor) else 0
             )
         if key == "edge_index_fbonds":
-            # Both axes are connection indices (graph where connections are
-            # nodes and edges connect sharing connections).
+            # Nodes in this graph represent fragment connections.
             connection_features = getattr(self, "frag_connection_features", None)
             if isinstance(connection_features, Tensor):
                 return int(connection_features.shape[0])
@@ -233,17 +178,13 @@ class MolecularData(Data):
         return super().__inc__(key, value, *args, **kwargs)
 
     def __cat_dim__(self, key: str, value: Any, *args: Any, **kwargs: Any) -> Any:
-        """Concatenate one-dimensional model metadata along axis zero."""
-
         if key in {
             "reverse_edge_index",
             "atom_to_fragment",
             "gemnet_reverse_edge_index",
             "gemnet_quadruplet_interaction_index",
+            "kpgt_path_index",
         }:
-            return 0
-        if key == "kpgt_path_index":
-            # [A, path_length] rows are per-edge path records.
             return 0
         if key in {
             "dimenet_triplet_edge_index",
@@ -255,6 +196,13 @@ class MolecularData(Data):
         }:
             return 1
         return super().__cat_dim__(key, value, *args, **kwargs)
+
+
+def sample_id_of(data: MolecularData) -> int | str:
+    value = getattr(data, "sample_id", None)
+    if isinstance(value, Tensor) and value.numel():
+        return int(value.flatten()[0].item())
+    return "<unknown>"
 
 
 def validate_molecular_data(
@@ -371,4 +319,4 @@ def validate_molecular_data(
         raise TypeError("data.sample_id must have dtype torch.int64")
 
 
-__all__ = ["MolecularData", "validate_molecular_data"]
+__all__ = ["MolecularData", "sample_id_of", "validate_molecular_data"]

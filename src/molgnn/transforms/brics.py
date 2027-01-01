@@ -10,7 +10,7 @@ from rdkit import Chem
 from rdkit.Chem import BRICS
 from torch import Tensor
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from .base import TransformError
 from .native_features import source_molecule
 
@@ -37,8 +37,6 @@ def add_brics_fragments(data: MolecularData) -> MolecularData:
     partition = _resolve_brics_partition(data)
     edge_index = data.edge_index
     edge_attr = data.edge_attr
-    assert isinstance(edge_index, Tensor)
-    assert isinstance(edge_attr, Tensor)
 
     actual_edges = [tuple(pair) for pair in edge_index.detach().cpu().t().tolist()]
     keep = torch.tensor(
@@ -60,36 +58,36 @@ def _resolve_brics_partition(data: MolecularData) -> _BRICSPartition:
     smiles = getattr(data, "smiles", None)
     if not isinstance(smiles, str) or not smiles:
         raise TransformError(
-            f"sample {_sample_id(data)} is missing source SMILES metadata"
+            f"sample {sample_id_of(data)} is missing source SMILES metadata"
         )
     mol = source_molecule(data, smiles)
     if mol is None:
-        raise TransformError(f"sample {_sample_id(data)} has invalid source SMILES")
+        raise TransformError(f"sample {sample_id_of(data)} has invalid source SMILES")
 
     x = getattr(data, "x", None)
     edge_index = getattr(data, "edge_index", None)
     edge_attr = getattr(data, "edge_attr", None)
     if not isinstance(x, Tensor) or x.ndim != 2:
-        raise TransformError(f"sample {_sample_id(data)} has invalid x")
+        raise TransformError(f"sample {sample_id_of(data)} has invalid x")
     if (
         not isinstance(edge_index, Tensor)
         or edge_index.ndim != 2
         or edge_index.shape[0] != 2
     ):
-        raise TransformError(f"sample {_sample_id(data)} has invalid edge_index")
+        raise TransformError(f"sample {sample_id_of(data)} has invalid edge_index")
     if edge_index.dtype != torch.long:
         raise TransformError(
-            f"sample {_sample_id(data)} edge_index must have dtype torch.long"
+            f"sample {sample_id_of(data)} edge_index must have dtype torch.long"
         )
     if not isinstance(edge_attr, Tensor) or edge_attr.ndim != 2:
-        raise TransformError(f"sample {_sample_id(data)} has invalid edge_attr")
+        raise TransformError(f"sample {sample_id_of(data)} has invalid edge_attr")
     if edge_attr.shape[0] != edge_index.shape[1]:
         raise TransformError(
-            f"sample {_sample_id(data)} has mismatched edge feature count"
+            f"sample {sample_id_of(data)} has mismatched edge feature count"
         )
     if mol.GetNumAtoms() != x.shape[0]:
         raise TransformError(
-            f"sample {_sample_id(data)} source SMILES atom count does not match x"
+            f"sample {sample_id_of(data)} source SMILES atom count does not match x"
         )
 
     expected_edges = [
@@ -103,7 +101,7 @@ def _resolve_brics_partition(data: MolecularData) -> _BRICSPartition:
     actual_edges = [tuple(pair) for pair in edge_index.detach().cpu().t().tolist()]
     if Counter(actual_edges) != Counter(expected_edges):
         raise TransformError(
-            f"sample {_sample_id(data)} edge_index does not match source SMILES connectivity"
+            f"sample {sample_id_of(data)} edge_index does not match source SMILES connectivity"
         )
 
     edge_positions = {edge: position for position, edge in enumerate(actual_edges)}
@@ -112,7 +110,7 @@ def _resolve_brics_partition(data: MolecularData) -> _BRICSPartition:
         reverse = edge_positions[(target, source)]
         if not torch.equal(edge_attr[forward], edge_attr[reverse]):
             raise TransformError(
-                f"sample {_sample_id(data)} has mismatched features for edge {source}<->{target}"
+                f"sample {sample_id_of(data)} has mismatched features for edge {source}<->{target}"
             )
 
     boundary_bonds = tuple(
@@ -161,13 +159,6 @@ def _connected_components(
                     stack.append(neighbor)
         fragment += 1
     return torch.tensor(assignments, dtype=torch.long, device=device)
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
 
 
 __all__ = ["add_brics_fragments"]

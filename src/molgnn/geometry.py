@@ -18,7 +18,7 @@ from rdkit import Chem, rdBase
 from rdkit.Chem import AllChem
 from torch import Tensor
 
-from .data import MolecularData
+from .data import MolecularData, sample_id_of
 from .dataset import MolecularDataset
 
 ETKDG_V3_SEED = 0x5C4E
@@ -110,7 +110,7 @@ def prepare_geometry_dataset(dataset: MolecularDataset) -> GeometryDatasetResult
 def ensure_sample_geometry(data: MolecularData) -> tuple[MolecularData, GeometryRecord]:
     """Preserve native geometry or deterministically derive it from SMILES."""
 
-    sample = _sample_id(data)
+    sample = sample_id_of(data)
     x = getattr(data, "x", None)
     if not isinstance(x, Tensor) or x.ndim != 2 or x.shape[0] < 1:
         raise GeometryError(f"sample {sample} has invalid x for geometry enrichment")
@@ -126,7 +126,6 @@ def ensure_sample_geometry(data: MolecularData) -> tuple[MolecularData, Geometry
         _validate_atomic_number(
             existing_atomic_number, x.shape[0], x.device, sample=sample
         )
-        assert isinstance(existing_atomic_number, Tensor)
         atomic_number = existing_atomic_number
         pos = existing_pos
         generated = getattr(data, "geometry_is_proxy", None)
@@ -158,7 +157,6 @@ def ensure_sample_geometry(data: MolecularData) -> tuple[MolecularData, Geometry
             _validate_atomic_number(
                 existing_atomic_number, x.shape[0], x.device, sample=sample
             )
-            assert isinstance(existing_atomic_number, Tensor)
             if not torch.equal(existing_atomic_number, atomic_number):
                 raise GeometryError(
                     f"sample {sample} atomic_number does not match source SMILES atom order"
@@ -307,13 +305,6 @@ def _validate_atomic_number(
 def _coordinate_hash(pos: Tensor) -> str:
     values = pos.detach().to(device="cpu", dtype=torch.float32).contiguous().numpy()
     return hashlib.sha256(values.tobytes()).hexdigest()
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
 
 
 __all__ = [

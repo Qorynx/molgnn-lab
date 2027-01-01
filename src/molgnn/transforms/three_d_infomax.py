@@ -1,20 +1,7 @@
-"""Model-local OGB categorical view for the 3D Infomax PNA predictor.
+"""OGB categorical inputs for the downstream 2D PNA in 3D Infomax (Stärk et al., 2022).
 
-3D Infomax (Stärk et al., ICML 2022) fine-tunes/inferences with a pure 2-D
-PNA over OGB categorical atom/bond features; coordinates are never read at
-downstream time.  This transform derives the model-owned integer view:
-
-- ``three_d_infomax_atom_attr`` ``LongTensor[N, 9]``
-- ``three_d_infomax_bond_attr`` ``LongTensor[E, 3]``
-
-Atom attributes prefer the lossless RDKit path from ``data.smiles`` (radical
-electrons included, explicit-H QM9 handled via ``Chem.AddHs``).  Every
-smiles-derived candidate is verified against the canonical graph by
-element-wise atomic number and degree agreement before it is accepted;
-otherwise the verified canonical-schema mapping is used so atom order always
-matches ``edge_index``.  Bond attributes are derived from the canonical bond
-schema, which is lossless for the three consumed columns.
-"""
+Use RDKit radical counts when atom numbers and degrees align with the
+canonical graph. Otherwise derive all columns in canonical order."""
 
 from __future__ import annotations
 

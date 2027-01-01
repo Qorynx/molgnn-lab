@@ -1,17 +1,12 @@
-"""Sparse PyTorch layers for the 2016 Weave architecture.
-
-The original architecture carries an atom state and an ordered atom-pair
-state in parallel.  ``weave_pair_index[0]`` is deliberately the atom that
-receives the pair-to-atom aggregate.  This convention keeps the sparse pair
-representation equivalent to the source pair matrix while avoiding a dense
-``[num_atoms, num_atoms, pair_dim]`` allocation.
-"""
+"""Weave convolutions on sparse ordered atom pairs."""
 
 from __future__ import annotations
 
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
+
+from ..contracts import positive_int
 
 
 class SafeBatchNorm1d(nn.BatchNorm1d):
@@ -43,19 +38,7 @@ class SafeBatchNorm1d(nn.BatchNorm1d):
 
 
 class WeaveModule(nn.Module):
-    """One simultaneous atom/pair update from the Weave architecture.
-
-    The four source operations are implemented explicitly:
-
-    * atom-to-atom (``A -> A``),
-    * pair-to-atom (``P -> A``), summed by the first pair endpoint,
-    * pair-to-pair (``P -> P``), and
-    * symmetric atom-to-pair (``A -> P``), ``f(a, b) + f(b, a)``.
-
-    All per-item learned transforms use a linear map, optional batch
-    normalization, and ReLU.  Pair state is updated rather than discarded so
-    consecutive modules retain the source architecture's coupled states.
-    """
+    """Compute both atom and pair updates from the same incoming states."""
 
     pair_atoms_first = False
 
@@ -75,13 +58,13 @@ class WeaveModule(nn.Module):
             (pair_in_dim, "pair_in_dim"),
             (hidden_dim, "hidden_dim"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if atom_out_dim is None:
             atom_out_dim = hidden_dim
         if pair_out_dim is None:
             pair_out_dim = hidden_dim
-        _positive_int(atom_out_dim, "atom_out_dim")
-        _positive_int(pair_out_dim, "pair_out_dim")
+        positive_int(atom_out_dim, "atom_out_dim")
+        positive_int(pair_out_dim, "pair_out_dim")
         if not isinstance(batch_norm, bool):
             raise ValueError("batch_norm must be a boolean")
 
@@ -109,14 +92,7 @@ class WeaveModule(nn.Module):
     def forward(
         self, atom_states: Tensor, pair_states: Tensor, pair_index: Tensor
     ) -> tuple[Tensor, Tensor]:
-        """Update atom and ordered-pair states.
-
-        Args:
-            atom_states: ``[N, atom_in_dim]`` atom state tensor.
-            pair_states: ``[Q, pair_in_dim]`` ordered-pair state tensor.
-            pair_index: ``[2, Q]`` pair endpoints.  The first row identifies
-                the atom to which pair-to-atom messages are summed.
-        """
+        """Aggregate pair messages at the atom indexed by the first row of pair_index."""
 
         source, target = pair_index
         atom_to_atom = _relu(self.atom_to_atom_norm(self.atom_to_atom(atom_states)))
@@ -200,7 +176,7 @@ class GaussianHistogramReadout(nn.Module):
 
     def __init__(self, input_dim: int, gaussian_bins: int = 11) -> None:
         super().__init__()
-        _positive_int(input_dim, "input_dim")
+        positive_int(input_dim, "input_dim")
         if gaussian_bins != len(self._MEANS):
             raise ValueError("gaussian_bins must be 11 for the fixed Weave histogram")
 
@@ -236,11 +212,6 @@ def _normalization(num_features: int, enabled: bool) -> nn.Module:
 
 def _relu(values: Tensor) -> Tensor:
     return F.relu(values)
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 WeaveLayer = WeaveModule

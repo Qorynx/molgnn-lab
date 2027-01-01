@@ -13,7 +13,7 @@ from torch_geometric.nn import global_add_pool, global_mean_pool
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import molecular_batch, positive_int, reverse_edges
 
 
 class DMPNN(BaseMolecularModel):
@@ -66,7 +66,7 @@ class DMPNN(BaseMolecularModel):
             (ffn_num_hidden_layers, "ffn_num_hidden_layers"),
             (num_targets, "num_targets"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if (
             isinstance(dropout, bool)
             or not isinstance(dropout, (float, int))
@@ -123,9 +123,20 @@ class DMPNN(BaseMolecularModel):
     def fingerprint(self, batch: Batch) -> Tensor:
         """Return graph embeddings before the feed-forward predictor."""
 
-        x, edge_index, edge_attr, reverse_edge_index, graph_batch = self._batch_tensors(
-            batch
+        fields = (
+            ("x", "edge_index", "edge_attr", "batch")
+            if self.feature_profile == "canonical"
+            else ("dmpnn_x", "edge_index", "dmpnn_edge_attr", "batch")
         )
+        x, edge_index, edge_attr, graph_batch, num_graphs = molecular_batch(
+            batch, self.atom_dim, self.bond_dim, fields=fields, finite_float32=False
+        )
+        if x.dtype != torch.float32 or edge_attr.dtype != torch.float32:
+            raise ValueError(
+                "batch.x and batch.edge_attr must have dtype torch.float32"
+            )
+        reverse_edge_index = reverse_edges(batch, edge_index)
+
         source, target = edge_index
         edge_initial = self.W_i(torch.cat((x[source], edge_attr), dim=-1))
         edge_hidden = F.relu(edge_initial)
@@ -158,9 +169,9 @@ class DMPNN(BaseMolecularModel):
             training=self.training,
         )
         if self.aggregation == "mean":
-            graph_hidden = global_mean_pool(atom_hidden, graph_batch)
+            graph_hidden = global_mean_pool(atom_hidden, graph_batch, size=num_graphs)
         else:
-            graph_hidden = global_add_pool(atom_hidden, graph_batch)
+            graph_hidden = global_add_pool(atom_hidden, graph_batch, size=num_graphs)
             if self.aggregation == "norm":
                 graph_hidden = graph_hidden / self.aggregation_norm
         return self._apply_batch_norm(graph_hidden)
@@ -181,94 +192,6 @@ class DMPNN(BaseMolecularModel):
                 eps=self.batch_norm.eps,
             )
         return self.batch_norm(hidden)
-
-    def _batch_tensors(
-        self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
-        native = self.feature_profile != "canonical"
-        names = (
-            "dmpnn_x" if native else "x",
-            "edge_index",
-            "dmpnn_edge_attr" if native else "edge_attr",
-            "reverse_edge_index",
-            "batch",
-        )
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
-        x, edge_index, edge_attr, reverse_edge_index, graph_batch = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(reverse_edge_index, Tensor)
-        assert isinstance(graph_batch, Tensor)
-
-        edge_count = edge_index.shape[1] if edge_index.ndim == 2 else -1
-        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(
-                f"batch.x must have shape [N, {self.atom_dim}] with N >= 1"
-            )
-        if x.dtype != torch.float32:
-            raise ValueError("batch.x must have dtype torch.float32")
-        if (
-            edge_index.ndim != 2
-            or edge_index.shape[0] != 2
-            or edge_index.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.edge_index must have shape [2, E] and dtype torch.long"
-            )
-        if edge_attr.ndim != 2 or edge_attr.shape != (edge_count, self.bond_dim):
-            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
-        if edge_attr.dtype != torch.float32:
-            raise ValueError("batch.edge_attr must have dtype torch.float32")
-        if (
-            reverse_edge_index.shape != (edge_count,)
-            or reverse_edge_index.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.reverse_edge_index must have shape [E] and dtype torch.long"
-            )
-        if graph_batch.ndim != 1 or graph_batch.shape[0] != x.shape[0]:
-            raise ValueError("batch.batch must have shape [N]")
-        if (
-            graph_batch.dtype != torch.long
-            or graph_batch.numel() == 0
-            or graph_batch.min() < 0
-        ):
-            raise ValueError(
-                "batch.batch must contain non-negative torch.long graph indices"
-            )
-        if edge_count and (edge_index.min() < 0 or edge_index.max() >= x.shape[0]):
-            raise ValueError("batch.edge_index contains an invalid node index")
-        validate_batched_molecular_graph(
-            edge_index,
-            graph_batch,
-            num_nodes=x.shape[0],
-            device=x.device,
-            forbid_self_loops=True,
-        )
-        if edge_count and (
-            reverse_edge_index.min() < 0 or reverse_edge_index.max() >= edge_count
-        ):
-            raise ValueError("batch.reverse_edge_index contains an invalid edge index")
-        if not torch.equal(
-            reverse_edge_index[reverse_edge_index],
-            torch.arange(edge_count, device=reverse_edge_index.device),
-        ):
-            raise ValueError("batch.reverse_edge_index must be an involution")
-        if edge_count and not torch.equal(
-            edge_index[:, reverse_edge_index], edge_index.flip(0)
-        ):
-            raise ValueError(
-                "batch.reverse_edge_index must map each edge to its reverse"
-            )
-        return x, edge_index, edge_attr, reverse_edge_index, graph_batch
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["DMPNN"]

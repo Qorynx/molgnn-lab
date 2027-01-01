@@ -9,6 +9,8 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 from torch_geometric.utils import scatter
 
+from ..contracts import positive_int, positive_ints, validate_dropout
+
 
 class TypedMessageMLP(nn.Module):
     """Sum nonlinear, type-specific messages over a sparse directed graph.
@@ -20,9 +22,9 @@ class TypedMessageMLP(nn.Module):
 
     def __init__(self, num_edge_types: int, state_dim: int, hidden_dim: int) -> None:
         super().__init__()
-        _positive_int(num_edge_types, "num_edge_types")
-        _positive_int(state_dim, "state_dim")
-        _positive_int(hidden_dim, "hidden_dim")
+        positive_int(num_edge_types, "num_edge_types")
+        positive_int(state_dim, "state_dim")
+        positive_int(hidden_dim, "hidden_dim")
         self.num_edge_types = num_edge_types
         self.state_dim = state_dim
         self.hidden_dim = hidden_dim
@@ -90,9 +92,9 @@ class StageGate(nn.Module):
 
     def __init__(self, input_dim: int, state_dim: int, gather_dim: int) -> None:
         super().__init__()
-        _positive_int(input_dim, "input_dim")
-        _positive_int(state_dim, "state_dim")
-        _positive_int(gather_dim, "gather_dim")
+        positive_int(input_dim, "input_dim")
+        positive_int(state_dim, "state_dim")
+        positive_int(gather_dim, "gather_dim")
         self.input_dim = input_dim
         self.state_dim = state_dim
         self.gather_dim = gather_dim
@@ -138,8 +140,8 @@ class TypedRecurrentStage(nn.Module):
             (num_steps, "num_steps"),
             (message_hidden_dim, "message_hidden_dim"),
         ):
-            _positive_int(value, name)
-        _dropout(dropout)
+            positive_int(value, name)
+        validate_dropout(dropout)
         if state_dim < input_dim:
             raise ValueError("state_dim must be at least input_dim for zero-padded h0")
 
@@ -185,10 +187,10 @@ class LigandReadout(nn.Module):
         dropout: float,
     ) -> None:
         super().__init__()
-        _positive_int(input_dim, "input_dim")
-        _positive_int(num_targets, "num_targets")
-        _dropout(dropout)
-        widths = _positive_widths(hidden_dims, "hidden_dims")
+        positive_int(input_dim, "input_dim")
+        positive_int(num_targets, "num_targets")
+        validate_dropout(dropout)
+        widths = positive_ints(hidden_dims, "hidden_dims")
 
         self.input_dim = input_dim
         self.hidden_dims = widths
@@ -232,36 +234,6 @@ class LigandReadout(nn.Module):
                 )
             hidden = F.relu(layer(hidden))
         return self.output_layer(hidden)
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
-
-
-def _positive_widths(values: Sequence[int], field: str) -> tuple[int, ...]:
-    if isinstance(values, (str, bytes)):
-        raise ValueError(f"{field} must be a non-empty sequence of positive integers")
-    try:
-        widths = tuple(values)
-    except TypeError as exc:
-        raise ValueError(
-            f"{field} must be a non-empty sequence of positive integers"
-        ) from exc
-    if not widths:
-        raise ValueError(f"{field} must be a non-empty sequence of positive integers")
-    for width in widths:
-        _positive_int(width, field)
-    return widths
-
-
-def _dropout(value: float) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (float, int))
-        or not 0 <= value < 1
-    ):
-        raise ValueError("dropout must be in [0, 1)")
 
 
 __all__ = ["LigandReadout", "StageGate", "TypedMessageMLP", "TypedRecurrentStage"]

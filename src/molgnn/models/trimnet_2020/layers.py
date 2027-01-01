@@ -7,15 +7,17 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 from torch_geometric.utils import scatter, softmax
 
+from ..contracts import positive_int
+
 
 class MultiHeadTripletAttention(nn.Module):
     """Aggregate atom-bond-atom messages with target-wise attention."""
 
     def __init__(self, hidden_dim: int, bond_dim: int, heads: int = 4) -> None:
         super().__init__()
-        _positive_int(hidden_dim, "hidden_dim")
-        _positive_int(bond_dim, "bond_dim")
-        _positive_int(heads, "heads")
+        positive_int(hidden_dim, "hidden_dim")
+        positive_int(bond_dim, "bond_dim")
+        positive_int(heads, "heads")
 
         self.hidden_dim = hidden_dim
         self.bond_dim = bond_dim
@@ -87,7 +89,7 @@ class TripletMessageBlock(nn.Module):
         num_timesteps: int = 3,
     ) -> None:
         super().__init__()
-        _positive_int(num_timesteps, "num_timesteps")
+        positive_int(num_timesteps, "num_timesteps")
         self.num_timesteps = num_timesteps
         self.attention = MultiHeadTripletAttention(hidden_dim, bond_dim, heads)
         self.gru = nn.GRU(hidden_dim, hidden_dim)
@@ -124,11 +126,6 @@ def _validate_layer_inputs(
         raise ValueError(f"edge_attr must have shape [E, {bond_dim}]")
     if edge_index.numel() and (edge_index.min() < 0 or edge_index.max() >= x.shape[0]):
         raise ValueError("edge_index contains an invalid node index")
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["MultiHeadTripletAttention", "TripletMessageBlock"]

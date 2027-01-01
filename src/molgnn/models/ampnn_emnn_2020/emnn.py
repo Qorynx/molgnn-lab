@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 
 import torch
@@ -11,20 +10,12 @@ from torch_geometric.data import Batch
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import molecular_batch, positive_int, reverse_edges, validate_dropout
 from .layers import GatedGraphGather, SELUFeedForward
 
 
 class EMNN(BaseMolecularModel):
-    """Directed-edge EMNN with non-backtracking vector attention.
-
-    Each covalent bond is represented by its paired directed edges.  A static
-    oriented edge embedding participates in every message update, while the
-    dynamic edge state is propagated from incoming directed edges with the
-    immediate reverse edge excluded. The canonical profile uses the paper's
-    recurrent hidden state. The drug-discovery profile follows the dense
-    EMN edge orientation and omitted GRU hidden-state argument.
-    """
+    """Non-backtracking attention over directed bonds with a GRU update."""
 
     required_batch_fields = (
         "x",
@@ -75,8 +66,8 @@ class EMNN(BaseMolecularModel):
             (gather_dim, "gather_dim"),
             (num_targets, "num_targets"),
         ):
-            _positive_int(value, field)
-        _validate_dropout(dropout)
+            positive_int(value, field)
+        validate_dropout(dropout)
 
         edge_embedding_widths = _hidden_dims(
             edge_embedding_hidden_dims, "edge_embedding_hidden_dims"
@@ -152,9 +143,18 @@ class EMNN(BaseMolecularModel):
     def fingerprint(self, batch: Batch) -> Tensor:
         """Return the source-backed gated graph representation before prediction."""
 
-        x, edge_index, edge_attr, reverse_edge_index, graph_batch, num_graphs = (
-            self._batch_tensors(batch)
+        x, edge_index, edge_attr, graph_batch, num_graphs = molecular_batch(
+            batch,
+            self.atom_dim,
+            self.bond_dim,
+            fields=(*self.required_batch_fields[:3], "batch"),
         )
+        reverse_edge_index = reverse_edges(batch, edge_index)
+        if not torch.equal(edge_attr, edge_attr[reverse_edge_index]):
+            raise ValueError(
+                "batch.edge_attr must match along reverse directed-edge pairs"
+            )
+
         source, _ = edge_index
         edge_count = edge_index.shape[1]
         edge_memories = x.new_zeros((edge_count, self.edge_hidden_dim))
@@ -206,21 +206,7 @@ class EMNN(BaseMolecularModel):
         *,
         num_nodes: int | None = None,
     ) -> Tensor:
-        """Aggregate static and non-backtracking predecessor edge messages.
-
-        For edge ``(v, w)``, the predecessor set is every edge ending at
-        ``v`` apart from ``(w, v)``.  Rather than materialising a line graph,
-        this computes the exact vector-attention set in ``O(E * D)``: aggregate
-        incoming dynamic terms by node, subtract the reverse term for each
-        edge, and then combine the remaining set with its static embedding.
-
-        The intermediate exponentials are max-shifted independently for each
-        node and message coordinate.  When the excluded reverse edge is the
-        unique incoming maximum, its group needs a second maximum: subtracting
-        it after shifting by the global maximum would underflow all valid
-        predecessors.  Selecting that second maximum preserves the exact
-        non-backtracking softmax without raw ``exp(energy)`` overflow.
-        """
+        """Normalize each feature over the static message and all non-reversing predecessors."""
 
         edge_count = edge_index.shape[1]
         if edge_count == 0:
@@ -362,112 +348,14 @@ class EMNN(BaseMolecularModel):
         )
         return numerator / denominator
 
-    def _batch_tensors(
-        self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, int]:
-        """Fetch and validate the directed-edge molecular batch contract."""
-
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
-        x, edge_index, edge_attr, reverse_edge_index, graph_batch = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(reverse_edge_index, Tensor)
-        assert isinstance(graph_batch, Tensor)
-
-        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(
-                f"batch.x must have shape [N, {self.atom_dim}] with N >= 1"
-            )
-        if x.dtype != torch.float32 or not torch.isfinite(x).all():
-            raise ValueError("batch.x must contain finite torch.float32 values")
-        if (
-            edge_index.ndim != 2
-            or edge_index.shape[0] != 2
-            or edge_index.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.edge_index must have shape [2, E] and dtype torch.long"
-            )
-        edge_count = edge_index.shape[1]
-        if edge_attr.shape != (edge_count, self.bond_dim):
-            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
-        if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError("batch.edge_attr must contain finite torch.float32 values")
-        if (
-            reverse_edge_index.shape != (edge_count,)
-            or reverse_edge_index.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.reverse_edge_index must have shape [E] and dtype torch.long"
-            )
-        if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
-            raise ValueError("batch.batch must have shape [N] and dtype torch.long")
-        if graph_batch.numel() == 0 or graph_batch.min() < 0:
-            raise ValueError(
-                "batch.batch must contain non-negative torch.long graph indices"
-            )
-        if edge_attr.device != x.device or reverse_edge_index.device != x.device:
-            raise ValueError(
-                "batch.x, edge_attr, and reverse_edge_index must share a device"
-            )
-        if edge_count and (edge_index.min() < 0 or edge_index.max() >= x.shape[0]):
-            raise ValueError("batch.edge_index contains an invalid node index")
-        num_graphs = validate_batched_molecular_graph(
-            edge_index,
-            graph_batch,
-            num_nodes=x.shape[0],
-            device=x.device,
-            forbid_self_loops=True,
-        )
-
-        if edge_count and (
-            reverse_edge_index.min() < 0 or reverse_edge_index.max() >= edge_count
-        ):
-            raise ValueError("batch.reverse_edge_index contains an invalid edge index")
-        if not torch.equal(
-            reverse_edge_index[reverse_edge_index],
-            torch.arange(edge_count, device=reverse_edge_index.device),
-        ):
-            raise ValueError("batch.reverse_edge_index must be an involution")
-        if edge_count and not torch.equal(
-            edge_index[:, reverse_edge_index], edge_index.flip(0)
-        ):
-            raise ValueError(
-                "batch.reverse_edge_index must map each edge to its reverse"
-            )
-        if edge_count and not torch.equal(edge_attr, edge_attr[reverse_edge_index]):
-            raise ValueError(
-                "batch.edge_attr must match along reverse directed-edge pairs"
-            )
-        return x, edge_index, edge_attr, reverse_edge_index, graph_batch, num_graphs
-
 
 def _hidden_dims(values: Sequence[int], field: str) -> tuple[int, ...]:
     if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
         raise ValueError(f"{field} must be a sequence of positive integers")
     normalized = tuple(values)
     for index, value in enumerate(normalized):
-        _positive_int(value, f"{field}[{index}]")
+        positive_int(value, f"{field}[{index}]")
     return normalized
-
-
-def _validate_dropout(dropout: float) -> None:
-    if (
-        isinstance(dropout, bool)
-        or not isinstance(dropout, (float, int))
-        or not math.isfinite(float(dropout))
-        or not 0 <= dropout < 1
-    ):
-        raise ValueError("dropout must be a finite value in [0, 1)")
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = ["EMNN"]

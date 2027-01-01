@@ -1,25 +1,7 @@
-"""Model-local categorical view for the Pretrain-GNNs molecular GIN.
+"""Pretrain-GNNs categorical features following chem/loader.py (Hu et al., ICLR 2020).
 
-Hu et al. (ICLR 2020) pretrain and fine-tune a GIN over the minimal
-categorical schema of the official ``chem/loader.py``:
-
-- atom: ``(atomic-number index, chirality index)`` with the atomic index
-  equal to ``Z - 1`` and chirality following RDKit's
-  ``UNSPECIFIED/CW/CCW/OTHER`` enumeration (paper's four categories);
-- bond: ``(bond-type index, bond-direction index)`` where types map
-  ``SINGLE/DOUBLE/TRIPLE/AROMATIC`` to ``0..3`` and directions follow RDKit's
-  ``NONE/ENDUPRIGHT/ENDDOWNRIGHT`` enumeration. Each physical bond contributes
-  two identical rows (begin->end, end->begin) in the official bidirected
-  ``edge_index`` order.
-
-Self-loops (bond type ``4``) and mask tokens are added by the model/pretrainer,
-never by this transform. The transform is read-only: canonical ``x``,
-``edge_index``, and ``edge_attr`` stay untouched.
-
-Unrepresentable input is rejected with :class:`TransformError` (unsupported
-atomic-number bucket, unknown chirality tag, unknown bond direction) instead
-of silently clamping or falling back.
-"""
+Atoms carry Z − 1 and chirality. Both directions of a bond share type and
+direction IDs. The model adds self-loops and the pretrainer adds masks."""
 
 from __future__ import annotations
 
@@ -85,14 +67,7 @@ def atom_attrs_from_mol(mol: Chem.Mol) -> Tensor:
 
 
 def bond_attrs_from_mol(mol: Chem.Mol, edge_index: Tensor | None = None) -> Tensor:
-    """Official two-column bond ids (type, direction).
-
-    When ``edge_index`` is supplied, rows are emitted in *that exact order*.
-    This is important because PyG permits arbitrary edge ordering and the
-    official source's RDKit bond iteration order is not an alignment
-    contract.  Without an explicit edge order, retain the source-compatible
-    bidirected RDKit order for callers that only need the molecular table.
-    """
+    """Emit bond type and direction in the given edge order, or in RDKit order by default."""
 
     def encode(bond: Chem.Bond) -> list[int]:
         bond_type = BOND_TYPE_TO_INDEX.get(bond.GetBondType())
@@ -168,16 +143,7 @@ def _aligned_smiles_attrs(
 
 
 def _canonical_fallback_attrs(data: MolecularData) -> tuple[Tensor, Tensor]:
-    """Canonical-schema fallback when SMILES alignment is unavailable.
-
-    Atomic numbers and bond types are lossless; chirality keeps the official
-    four-category mapping; bond direction is not part of the canonical schema
-    and defaults to ``NONE`` (index 0).
-
-    Raises :class:`TransformError` when the canonical data contains categories
-    outside the Pretrain-GNNs vocabulary (unknown atomic-number bucket in the
-    canonical 119-way one-hot, or unknown chirality tag).
-    """
+    """Use direction NONE when the canonical schema is the only available source."""
 
     atomic, _, _, _, aromatic, in_ring, total_h, chiral_tag = (
         canonical_atom_block_indices(data)

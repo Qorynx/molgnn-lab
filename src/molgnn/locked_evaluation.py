@@ -13,7 +13,6 @@ from filelock import FileLock
 
 from .artifacts import RunPaths, claim_experiment_directory, write_json_atomic
 from .benchmark_comparison import paired_comparisons, test_support
-from .checkpoint_evaluation import evaluate_checkpoint
 from .config import config_from_snapshot
 from .dataset import PreparedDataset, prepare_model_samples
 from .models.registration import register_builtin_models
@@ -30,7 +29,7 @@ from .run_contracts import _SharedDatasetData
 from .selection import artifact_path, verify_selection
 from .splits import SplitIndices, validate_split_indices
 from .target_bundle import is_target_bundle
-from .target_evaluation import evaluate_target_bundle
+from .target_evaluation import evaluate_checkpoint, evaluate_target_bundle
 from .transforms import register_builtin_transforms
 
 logger = logging.getLogger(__name__)

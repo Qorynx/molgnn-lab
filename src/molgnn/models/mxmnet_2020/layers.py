@@ -8,6 +8,8 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.utils import scatter
 
+from ..contracts import positive_int
+
 
 class DenseMLP(nn.Module):
     """Source-compatible affine-plus-SiLU stack."""
@@ -41,7 +43,7 @@ class GlobalMessagePassing(nn.Module):
 
     def __init__(self, hidden_dim: int) -> None:
         super().__init__()
-        _positive_int(hidden_dim, "hidden_dim")
+        positive_int(hidden_dim, "hidden_dim")
         self.hidden_dim = hidden_dim
         self.cross_layer = DenseMLP((hidden_dim, hidden_dim))
         self.residual1 = ResidualUnit(hidden_dim)
@@ -85,8 +87,8 @@ class LocalMessagePassing(nn.Module):
 
     def __init__(self, hidden_dim: int, num_targets: int) -> None:
         super().__init__()
-        _positive_int(hidden_dim, "hidden_dim")
-        _positive_int(num_targets, "num_targets")
+        positive_int(hidden_dim, "hidden_dim")
+        positive_int(num_targets, "num_targets")
         self.hidden_dim = hidden_dim
         self.num_targets = num_targets
         self.cross_layer = DenseMLP((hidden_dim, hidden_dim))
@@ -244,11 +246,6 @@ def _validate_pair_features(
         )
     if pair_count and (pair_index.min() < 0 or pair_index.max() >= edge_count):
         raise ValueError(f"{name} edge table contains an invalid edge ID")
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
 
 
 __all__ = [

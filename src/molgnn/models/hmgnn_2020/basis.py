@@ -7,13 +7,15 @@ import math
 import torch
 from torch import Tensor, nn
 
+from ..contracts import positive_int
+
 
 class DistanceRBF(nn.Module):
     """Gaussian basis over ``exp(-distance)`` from the official source."""
 
     def __init__(self, num_basis: int, cutoff: float) -> None:
         super().__init__()
-        _positive_int(num_basis, "num_basis")
+        positive_int(num_basis, "num_basis")
         if not isinstance(cutoff, (float, int)) or cutoff <= 0:
             raise ValueError("cutoff must be positive")
         cutoff_value = float(cutoff)
@@ -47,7 +49,7 @@ class AngleRBF(nn.Module):
 
     def __init__(self, num_basis: int) -> None:
         super().__init__()
-        _positive_int(num_basis, "num_basis")
+        positive_int(num_basis, "num_basis")
         centers = torch.linspace(0.0, math.pi, num_basis)
         width = ((2.0 / num_basis) * math.pi) ** -2
         self.register_buffer("centers", centers)
@@ -55,11 +57,6 @@ class AngleRBF(nn.Module):
 
     def forward(self, angle: Tensor) -> Tensor:
         return torch.exp(-self.beta * (angle.unsqueeze(-1) - self.centers) ** 2)
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
 
 
 __all__ = ["AngleRBF", "DistanceRBF", "ShrinkDistanceRBF"]

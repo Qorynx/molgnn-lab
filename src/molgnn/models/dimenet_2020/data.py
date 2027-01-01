@@ -9,14 +9,7 @@ from torch_geometric.data import Data
 
 
 class DimeNetData(Data):
-    """Standalone PyG data with correct batching for DimeNet triplets.
-
-    ``dimenet_triplet_edge_index`` stores *edge IDs*, rather than atom IDs:
-    row zero selects the incoming ``k -> j`` edge and row one selects the
-    outgoing ``j -> i`` edge.  PyG's default ``*_index`` offset is therefore
-    the node count, which would corrupt a batch.  This view offsets both rows
-    by the local DimeNet edge count instead.
-    """
+    """Both rows of each triplet index refer to edges and use edge-count offsets."""
 
     dimenet_edge_index: Tensor
     dimenet_triplet_edge_index: Tensor

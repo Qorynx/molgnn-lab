@@ -2,17 +2,126 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from pathlib import Path
 
+import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 from torch_geometric.data import Batch
-from torch_geometric.nn import global_add_pool, global_max_pool, global_mean_pool
+from torch_geometric.nn import (
+    MessagePassing,
+    global_add_pool,
+    global_max_pool,
+    global_mean_pool,
+)
+from torch_geometric.utils import add_self_loops
 
+from ...provenance import file_hash
 from ..base import BaseMolecularModel, ModelTrainingOutput
-from .checkpoint import load_pretrained_encoder
 from .features import native_graph_batch
-from .native_layers import SourceGCNConv, SourceGINConv
+from .source import OFFICIAL_WEIGHTS
+
+
+def _with_self_loops(
+    x: Tensor, edge_index: Tensor, edge_attr: Tensor
+) -> tuple[Tensor, Tensor]:
+    edges = add_self_loops(edge_index, num_nodes=x.shape[0])[0]
+    tokens = edge_attr.new_zeros(x.shape[0], 2)
+    tokens[:, 0] = 4
+    return edges, torch.cat((edge_attr, tokens))
+
+
+class SourceGINConv(MessagePassing):
+    def __init__(self, emb_dim: int):
+        super().__init__()
+        self.mlp = nn.Sequential(
+            nn.Linear(emb_dim, 2 * emb_dim), nn.ReLU(), nn.Linear(2 * emb_dim, emb_dim)
+        )
+        self.edge_embedding1 = nn.Embedding(5, emb_dim)
+        self.edge_embedding2 = nn.Embedding(3, emb_dim)
+        nn.init.xavier_uniform_(self.edge_embedding1.weight)
+        nn.init.xavier_uniform_(self.edge_embedding2.weight)
+
+    def forward(self, x: Tensor, edge_index: Tensor, edge_attr: Tensor) -> Tensor:
+        edges, tokens = _with_self_loops(x, edge_index, edge_attr)
+        embeddings = self.edge_embedding1(tokens[:, 0]) + self.edge_embedding2(
+            tokens[:, 1]
+        )
+        return self.propagate(edges, x=x, edge_attr=embeddings)
+
+    def message(self, x_j: Tensor, edge_attr: Tensor) -> Tensor:
+        return x_j + edge_attr
+
+    def update(self, aggr_out: Tensor) -> Tensor:
+        return self.mlp(aggr_out)
+
+
+class SourceGCNConv(MessagePassing):
+    def __init__(self, emb_dim: int):
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(emb_dim, emb_dim))
+        self.bias = nn.Parameter(torch.empty(emb_dim))
+        bound = math.sqrt(6.0 / (2 * emb_dim))
+        nn.init.uniform_(self.weight, -bound, bound)
+        nn.init.zeros_(self.bias)
+        self.edge_embedding1 = nn.Embedding(5, 1)
+        self.edge_embedding2 = nn.Embedding(3, 1)
+        nn.init.xavier_uniform_(self.edge_embedding1.weight)
+        nn.init.xavier_uniform_(self.edge_embedding2.weight)
+
+    def forward(self, x: Tensor, edge_index: Tensor, edge_attr: Tensor) -> Tensor:
+        edges, tokens = _with_self_loops(x, edge_index, edge_attr)
+        embeddings = self.edge_embedding1(tokens[:, 0]) + self.edge_embedding2(
+            tokens[:, 1]
+        )
+        # The source computes degree weights but does not use them on this path.
+        output = self.propagate(edges, x=x @ self.weight, edge_attr=embeddings)
+        return output + self.bias
+
+    def message(self, x_j: Tensor, edge_attr: Tensor) -> Tensor:
+        return edge_attr + x_j
+
+
+def load_pretrained_encoder(
+    model: nn.Module, path: str | Path, *, variant: str
+) -> dict[str, object]:
+    checkpoint_path = Path(path).expanduser().resolve()
+    digest = file_hash(checkpoint_path)
+    if digest != OFFICIAL_WEIGHTS[variant]:
+        raise ValueError(
+            f"MolCLR {variant} checkpoint does not match the pinned official artifact"
+        )
+    state = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    if not isinstance(state, Mapping) or any(
+        not isinstance(value, Tensor) for value in state.values()
+    ):
+        raise ValueError(
+            "MolCLR checkpoint must contain only a tensor state dictionary"
+        )
+    target = model.state_dict()
+    encoder_keys = {name for name in target if not name.startswith("pred_head.")}
+    source_keys = {name for name in state if not name.startswith("out_lin.")}
+    if source_keys != encoder_keys:
+        raise ValueError("MolCLR checkpoint encoder keys differ from this architecture")
+    for name in encoder_keys:
+        if (
+            state[name].shape != target[name].shape
+            or state[name].dtype != target[name].dtype
+        ):
+            raise ValueError(f"MolCLR checkpoint tensor mismatch: {name}")
+        if state[name].is_floating_point() and not torch.isfinite(state[name]).all():
+            raise ValueError(f"MolCLR checkpoint contains non-finite values: {name}")
+    merged = {**target, **{name: state[name] for name in encoder_keys}}
+    model.load_state_dict(merged, strict=True)
+    return {
+        "sha256": digest,
+        "variant": variant,
+        "encoder_tensors": len(encoder_keys),
+        "head": "new_task_head",
+    }
+
 
 _POOLS = {"mean": global_mean_pool, "add": global_add_pool, "max": global_max_pool}
 

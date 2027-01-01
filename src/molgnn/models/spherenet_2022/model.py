@@ -35,29 +35,7 @@ from .layers import EmbeddingBlock, InteractionBlock, OutputBlock
 
 
 class SphereNet2022(BaseMolecularModel):
-    r"""SphereNet: spherical message passing for 3-D molecular graphs.
-
-    Args:
-        num_targets: Number of output targets.
-        hidden_dim: Hidden embedding size (default: 128).
-        interaction_dim: Embedding size inside interaction triplets (default: 64).
-        output_dim: Embedding size in the output blocks (default: 256).
-        basis_dim_distance: Bottleneck for the distance basis (default: 8).
-        basis_dim_angle: Bottleneck for the angle basis (default: 8).
-        basis_dim_torsion: Bottleneck for the torsion basis (default: 8).
-        num_blocks: Number of interaction blocks (default: 4).
-        num_spherical: Max degree ``L`` for spherical harmonics (default: 7).
-        num_radial: Number of radial basis functions (default: 6).
-        cutoff: Radius cutoff in Angstrom (default: 5.0).
-        envelope_exponent: Shape of the smooth cutoff (default: 5).
-        num_before_skip: Residual layers before the skip connection (default: 1).
-        num_after_skip: Residual layers after the skip connection (default: 2).
-        num_output_layers: Dense layers for the output block (default: 3).
-        activation: Activation function; only ``"silu"`` is supported (default: ``"silu"``).
-        output_initializer: ``"glorot_orthogonal"`` or ``"zeros"`` (default: ``"glorot_orthogonal"``).
-        readout: Graph readout ``"sum"`` or ``"mean"`` (default: ``"sum"``).
-        max_atomic_number: Upper bound for the atomic-number vocabulary (default: 118).
-    """
+    """Spherical message passing over distances, bond angles and cyclic torsions."""
 
     dig_layout = False
     required_batch_fields = (
@@ -105,9 +83,7 @@ class SphereNet2022(BaseMolecularModel):
             )
         if readout not in ("sum", "mean"):
             raise ValueError("readout must be 'sum' or 'mean'")
-        # The registered transform builds the radius graph at exactly
-        # SPHERENET_CUTOFF; the model must not silently run on a different
-        # topology than the one the transform produced.
+        # The cutoff must match the registered radius graph.
         if abs(float(cutoff) - SPHERENET_CUTOFF) > 1e-6:
             raise ValueError(
                 "cutoff must equal the transform's fixed "
@@ -128,10 +104,8 @@ class SphereNet2022(BaseMolecularModel):
         if not self.dig_layout:
             make_bases()
 
-        # Embedding block.
         self.init_e = EmbeddingBlock(num_radial, hidden_dim, max_atomic_number)
 
-        # Output block for the initial state.
         self.init_v = OutputBlock(
             hidden_dim, output_dim, num_targets, num_output_layers, output_initializer
         )
@@ -150,7 +124,7 @@ class SphereNet2022(BaseMolecularModel):
                 ]
             )
 
-        # DIG constructs the output layers first, which affects the seeded bias initializations.
+        # DIG builds the output layers first, affecting seeded bias initialization.
         if self.dig_layout:
             make_bases()
             self.output_blocks = output_blocks()
@@ -185,8 +159,6 @@ class SphereNet2022(BaseMolecularModel):
         for block in self.output_blocks:
             block.reset_parameters()
 
-    # public interface
-
     def forward(self, batch: Batch) -> Tensor:
         atomic_number = getattr(batch, "atomic_number", None)
         pos = getattr(batch, "pos", None)
@@ -210,7 +182,6 @@ class SphereNet2022(BaseMolecularModel):
         if missing:
             raise ValueError(f"batch is missing tensor field(s): {', '.join(missing)}")
 
-        # Validate shapes and indices.
         num_nodes = int(atomic_number.shape[0])
         num_edges = int(edge_index.shape[1])
         num_triplets = int(triplet.shape[1])
@@ -242,14 +213,12 @@ class SphereNet2022(BaseMolecularModel):
                     "spherenet_torsion_pair_index row 1 has out-of-range edge indices"
                 )
 
-        # geometry (differentiable)
         dist = compute_distances(pos, edge_index)  # [E]
         angle = compute_angles(pos, edge_index, triplet)  # [Q]
         torsion = compute_torsions(
             pos, edge_index, triplet, torsion_pair, exact_zero=self.dig_layout
         )
 
-        # bases
         rbf = self.psi_dist(dist)  # [E, N]
         sbf = self.psi_angle(dist[triplet[0]], torch.cos(angle))  # [Q, L*N]
         t = self.psi_torsion(
@@ -259,22 +228,17 @@ class SphereNet2022(BaseMolecularModel):
             dig_angle=angle if self.dig_layout else None,
         )
 
-        # initial edge state
         e1, e2 = self.init_e(atomic_number, rbf, edge_index)
 
-        # output for initial depth
         v = self.init_v(e2, edge_index, num_nodes)
         u = self._graph_readout(v, graph_batch)
 
-        # interaction blocks
         for block, out_block in zip(self.blocks, self.output_blocks):
             e1, e2 = block((e1, e2), rbf, sbf, t, triplet[0], triplet[1])
             v = out_block(e2, edge_index, num_nodes)
             u = u + self._graph_readout(v, graph_batch)
 
         return u
-
-    # internal helpers
 
     def _graph_readout(self, atomwise: Tensor, graph_batch: Tensor) -> Tensor:
         num_graphs = int(graph_batch.max().item()) + 1

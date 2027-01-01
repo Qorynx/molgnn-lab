@@ -11,7 +11,12 @@ from torch.nn import functional as F
 from torch_geometric.data import Batch
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import (
+    batch_tensors,
+    positive_int,
+    positive_ints,
+    validate_batched_molecular_graph,
+)
 from .layers import GaussianHistogramReadout, SafeBatchNorm1d, WeaveModule
 
 
@@ -25,15 +30,9 @@ class WeaveInputs(BaseMolecularModel):
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, int]:
         """Fetch and validate the architecture-specific sparse pair contract."""
 
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
-        x, pair_index, pair_attr, graph_batch = values
-        assert isinstance(x, Tensor)
-        assert isinstance(pair_index, Tensor)
-        assert isinstance(pair_attr, Tensor)
-        assert isinstance(graph_batch, Tensor)
+        x, pair_index, pair_attr, graph_batch = batch_tensors(
+            batch, self.required_batch_fields
+        )
 
         if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
             raise ValueError(
@@ -83,14 +82,7 @@ class WeaveInputs(BaseMolecularModel):
 
 
 class Weave(WeaveInputs):
-    """Two-state molecular graph convolution with Gaussian-histogram pooling.
-
-    ``weave_pair_index`` represents ordered atom pairs.  Its first endpoint
-    receives the ``P -> A`` sum, while the ``A -> P`` branch evaluates both
-    endpoint orders and sums them.  This model deliberately does not inspect
-    the canonical covalent ``edge_index`` at forward time; the registered
-    Weave transform is responsible for preparing its pair graph.
-    """
+    """Coupled atom and pair convolutions with Gaussian histogram pooling."""
 
     required_batch_fields = (
         "x",
@@ -122,7 +114,7 @@ class Weave(WeaveInputs):
             (gaussian_bins, "gaussian_bins"),
             (num_targets, "num_targets"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if (
             isinstance(dropout, bool)
             or not isinstance(dropout, (float, int))
@@ -131,9 +123,7 @@ class Weave(WeaveInputs):
             raise ValueError("dropout must be in [0, 1)")
         if not isinstance(batch_norm, bool):
             raise ValueError("batch_norm must be a boolean")
-        predictor_widths = _positive_widths(
-            predictor_hidden_dims, "predictor_hidden_dims"
-        )
+        predictor_widths = positive_ints(predictor_hidden_dims, "predictor_hidden_dims")
 
         self.atom_dim = atom_dim
         self.pair_dim = pair_dim
@@ -216,27 +206,6 @@ class Weave(WeaveInputs):
         atom_states = torch.tanh(self.final_atom_projection(atom_states))
         atom_states = self.final_atom_norm(atom_states)
         return self.histogram_readout(atom_states, graph_batch, num_graphs)
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
-
-
-def _positive_widths(values: Sequence[int], field: str) -> tuple[int, ...]:
-    if isinstance(values, (str, bytes)):
-        raise ValueError(f"{field} must be a non-empty sequence of positive integers")
-    try:
-        widths = tuple(values)
-    except TypeError as exc:
-        raise ValueError(
-            f"{field} must be a non-empty sequence of positive integers"
-        ) from exc
-    if not widths:
-        raise ValueError(f"{field} must be a non-empty sequence of positive integers")
-    for width in widths:
-        _positive_int(width, field)
-    return widths
 
 
 WeaveModel = Weave

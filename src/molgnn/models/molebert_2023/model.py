@@ -10,7 +10,7 @@ from torch_geometric.data import Batch
 from torch_geometric.nn import global_mean_pool
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import batch_tensors, validate_batched_molecular_graph
 from .checkpoint import load_molebert_encoder
 from .layers import (
     NUM_ATOM_TYPES,
@@ -152,22 +152,9 @@ class MoleBERT(BaseMolecularModel):
             self.initialization = "pretrained"
 
     def forward(self, batch: Batch) -> Tensor:
-        atom_attr = getattr(batch, "molebert_atom_attr", None)
-        bond_attr = getattr(batch, "molebert_bond_attr", None)
-        edge_index = getattr(batch, "edge_index", None)
-        graph_batch = getattr(batch, "batch", None)
-        if not all(
-            isinstance(value, Tensor)
-            for value in (atom_attr, bond_attr, edge_index, graph_batch)
-        ):
-            raise ValueError("batch is missing Mole-BERT tensors")
-        assert isinstance(atom_attr, Tensor) and isinstance(bond_attr, Tensor)
-        assert isinstance(edge_index, Tensor) and isinstance(graph_batch, Tensor)
-        if (
-            graph_batch.shape != (atom_attr.shape[0],)
-            or graph_batch.dtype != torch.long
-        ):
-            raise ValueError("batch.batch must assign every atom")
+        edge_index, atom_attr, bond_attr, graph_batch = batch_tensors(
+            batch, self.required_batch_fields
+        )
         num_graphs = validate_batched_molecular_graph(
             edge_index,
             graph_batch,

@@ -1,21 +1,7 @@
-"""PyTorch/PyG port of the official 3D Infomax PNA building blocks.
+"""PNA layers from HannesStark/3DInfomax at 5cd32629c690e119bcae8726acedefdb0aa037fc.
 
-Provenance: ``OFFICIAL CODE`` HannesStark/3DInfomax revision
-``5cd32629c690e119bcae8726acedefdb0aa037fc`` (files ``models/pna.py``,
-``models/base_layers.py``, ``commons/mol_encoder.py``), itself derived from
-the reference PNA implementation. Module/attribute names mirror the official
-classes so pretrained checkpoints map without renaming.
-
-Faithful quirks kept on purpose:
-
-- ``FCLayer`` applies Linear -> activation -> dropout -> BatchNorm;
-- linear weights use ``xavier_uniform_`` with gain ``1 / in_dim``;
-- DGL invokes the reducer in same-in-degree buckets, so aggregation and the
-  amplification/attenuation scalers use each node's actual in-degree;
-  ``avg_d["log"]`` remains hard-coded to ``1.0`` by the official encoder;
-- with a single scaler the scaled-concat branch is skipped entirely;
-- nodes without incoming edges receive all-zero aggregate features.
-"""
+The DGL reducer uses each node's actual in-degree with a fixed log-degree
+normalizer of 1.0. Isolated nodes receive zero aggregates."""
 
 from __future__ import annotations
 

@@ -1,44 +1,18 @@
-"""Sparse PyTorch building blocks for the GPS++ hybrid architecture.
-
-The original GPS++ implementation operates on fixed-size packed graphs.  This
-module retains its architectural order while adapting the operations to the
-project's sparse PyG batching boundary:
-
-* the local MPNN updates an edge state, then independent receiver and sender
-  node channels, then the graph-level state;
-* the global branch performs *per graph* biased self-attention, so nodes from
-  separate PyG graphs can never attend to one another; and
-* a hybrid block evaluates local and global branches from the same pre-block
-  node state, normalizes their residual states separately, adds them, then
-  applies the residual FFN.
-
-``edge_index`` follows PyG's ``[sender, receiver]`` convention.  In
-particular, the source-compatible edge MLP input order is
-``[receiver, sender, edge, global]``.  The node MLP receives two independent
-directional aggregate channels: the receiver-side sum of
-``[edge proposal, sender node]`` and the sender-side sum of
-``[edge proposal, receiver node]``.  This is the sparse equivalent of the
-legacy GPS++ InteractionNetwork configuration with direct-neighbour
-aggregation, ``scatter_to='both'``, and concatenation.
-"""
+"""Sparse GPS++ with parallel local propagation and per-molecule attention."""
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 import torch
 from torch import Tensor, nn
 from torch_geometric.utils import scatter, softmax
 
+from ..contracts import nonnegative_int, positive_int, validate_dropout
+
 
 class LayerNormMLP(nn.Module):
-    """GPS++'s two-dense-layer MLP with hidden LayerNorm and GELU.
-
-    The reference configuration uses a dense layer, LayerNorm, GELU, and a
-    final dense layer for the local edge/node/global update functions.  The
-    activation dropout is intentionally between the GELU and final projection.
-    """
+    """Local edge, node and global updates normalize the hidden layer before GELU."""
 
     def __init__(
         self,
@@ -49,12 +23,12 @@ class LayerNormMLP(nn.Module):
         dropout: float = 0.0,
     ) -> None:
         super().__init__()
-        _positive_int(input_dim, "input_dim")
-        _positive_int(output_dim, "output_dim")
+        positive_int(input_dim, "input_dim")
+        positive_int(output_dim, "output_dim")
         if hidden_dim is None:
             hidden_dim = 4 * output_dim
-        _positive_int(hidden_dim, "hidden_dim")
-        _validate_dropout(dropout, "dropout")
+        positive_int(hidden_dim, "hidden_dim")
+        validate_dropout(dropout)
 
         self.input_dim = input_dim
         self.output_dim = output_dim
@@ -76,11 +50,7 @@ class LayerNormMLP(nn.Module):
 
 
 class FeedForward(nn.Module):
-    """The GPS++ transformer FFN: dense, GELU, dropout, dense.
-
-    LayerNorm for this path is applied after its residual addition by
-    :class:`GPSPlusPlusBlock`, matching the GPS++ block topology.
-    """
+    """The block applies LayerNorm after this branch's residual addition."""
 
     def __init__(
         self,
@@ -90,11 +60,11 @@ class FeedForward(nn.Module):
         dropout: float = 0.0,
     ) -> None:
         super().__init__()
-        _positive_int(node_dim, "node_dim")
+        positive_int(node_dim, "node_dim")
         if hidden_dim is None:
             hidden_dim = 4 * node_dim
-        _positive_int(hidden_dim, "hidden_dim")
-        _validate_dropout(dropout, "dropout")
+        positive_int(hidden_dim, "hidden_dim")
+        validate_dropout(dropout)
 
         self.node_dim = node_dim
         self.hidden_dim = hidden_dim
@@ -112,18 +82,11 @@ class FeedForward(nn.Module):
 
 
 class GraphDropout(nn.Module):
-    """Graph-wise stochastic depth with source-compatible inverted scaling.
-
-    In training mode, all rows belonging to one graph receive the same binary
-    keep/drop decision.  The kept graph values are divided by ``1 - rate``;
-    therefore the operation preserves the expected activation magnitude.
-    ``batch=None`` is the graph-state case, where the leading dimension already
-    indexes graphs.
-    """
+    """Sample one inverted-dropout mask per graph, shared by all its rows."""
 
     def __init__(self, rate: float = 0.0) -> None:
         super().__init__()
-        _validate_dropout(rate, "rate")
+        validate_dropout(rate, "rate")
         self.rate = float(rate)
 
     def forward(
@@ -157,7 +120,7 @@ class GraphDropout(nn.Module):
         if num_graphs is None:
             graph_count = int(batch.max().item()) + 1 if batch.numel() else 0
         else:
-            _nonnegative_int(num_graphs, "num_graphs")
+            nonnegative_int(num_graphs, "num_graphs")
             graph_count = num_graphs
         if batch.numel() and int(batch.max().item()) >= graph_count:
             raise ValueError("batch contains a graph ID outside [0, num_graphs)")
@@ -173,7 +136,7 @@ class _RowDropout(nn.Module):
 
     def __init__(self, rate: float = 0.0) -> None:
         super().__init__()
-        _validate_dropout(rate, "rate")
+        validate_dropout(rate, "rate")
         self.rate = float(rate)
 
     def forward(self, values: Tensor) -> Tensor:
@@ -201,21 +164,10 @@ class LocalMPNNOutput:
 
 
 class LocalMPNN(nn.Module):
-    """Source-oriented local GPS++ InteractionNetwork over a sparse batch.
+    """Update edges, nodes and globals in order.
 
-    ``edge_index[0]`` is the sender and ``edge_index[1]`` is the receiver.
-    The edge MLP gets ``[x_receiver, x_sender, edge, global]``.  Its proposal
-    is aggregated independently in both directions:
-
-    ``sum_receiver([edge proposal, x_sender])`` and
-    ``sum_sender([edge proposal, x_receiver])``.
-
-    The node MLP consumes both aggregate channels, the original node state,
-    and the graph state.  The global MLP then consumes the original global
-    state plus sums of the *proposed* node and edge states.  Each returned
-    ``nodes``, ``edges``, and ``globals`` value is its corresponding residual
-    update after graph-wise stochastic depth.
-    """
+    The edge MLP reads [receiver, sender, edge, global]. Each endpoint sums
+    the proposed edge state together with its opposite endpoint's features."""
 
     def __init__(
         self,
@@ -239,19 +191,19 @@ class LocalMPNN(nn.Module):
             (edge_dim, "edge_dim"),
             (global_dim, "global_dim"),
         ):
-            _positive_int(value, name)
-        _validate_dropout(dropout, "dropout")
-        _validate_dropout(node_dropout, "node_dropout")
-        _validate_dropout(edge_dropout, "edge_dropout")
-        _validate_dropout(global_dropout, "global_dropout")
-        _validate_dropout(graph_dropout, "graph_dropout")
+            positive_int(value, name)
+        validate_dropout(dropout)
+        validate_dropout(node_dropout, "node_dropout")
+        validate_dropout(edge_dropout, "edge_dropout")
+        validate_dropout(global_dropout, "global_dropout")
+        validate_dropout(graph_dropout, "graph_dropout")
         for value, name in (
             (node_hidden_dim, "node_hidden_dim"),
             (edge_hidden_dim, "edge_hidden_dim"),
             (global_hidden_dim, "global_hidden_dim"),
         ):
             if value is not None:
-                _positive_int(value, name)
+                positive_int(value, name)
 
         self.node_dim = node_dim
         self.edge_dim = edge_dim
@@ -384,18 +336,7 @@ class LocalMPNN(nn.Module):
 
 
 class BiasedSelfAttention(nn.Module):
-    """GPS++ all-pairs shortest-path-biased self-attention without padding.
-
-    ``pair_index`` must enumerate each ordered pair in each graph exactly once,
-    using ``[query/source, key/target]`` rows.  It is intentionally sparse at
-    the PyG batch boundary; dense ``[heads, n, n]`` attention bias is built
-    only for one graph at a time.  That makes cross-graph attention impossible
-    even when multiple graphs are concatenated in a batch.
-
-    ``spd`` uses ``-1`` for an unreachable pair, ``0`` for self pairs, and
-    positive unweighted topological distances otherwise.  Values above
-    ``max_spd`` share the final distance bucket.
-    """
+    """Attend over ordered pairs within a molecule, sharing one bias bucket beyond max_spd."""
 
     def __init__(
         self,
@@ -407,10 +348,10 @@ class BiasedSelfAttention(nn.Module):
         shared_bias: bool = False,
     ) -> None:
         super().__init__()
-        _positive_int(node_dim, "node_dim")
-        _positive_int(num_heads, "num_heads")
-        _positive_int(max_spd, "max_spd")
-        _validate_dropout(dropout, "dropout")
+        positive_int(node_dim, "node_dim")
+        positive_int(num_heads, "num_heads")
+        positive_int(max_spd, "max_spd")
+        validate_dropout(dropout)
         if node_dim % num_heads:
             raise ValueError("node_dim must be divisible by num_heads")
 
@@ -541,14 +482,7 @@ class GPSPlusPlusBlockOutput:
 
 
 class GPSPlusPlusBlock(nn.Module):
-    """One parallel-local/global GPS++ block followed by an FFN.
-
-    The local MPNN and attention paths both read the same incoming node state.
-    The local path's intrinsic residual state and the attention path's explicit
-    residual state are normalized independently.  Their normalized values are
-    added before the final FFN residual and LayerNorm.  Edge and global states
-    come only from the local MPNN, as in GPS++.
-    """
+    """Both branches read the same nodes. Only the local branch updates edges and globals."""
 
     def __init__(
         self,
@@ -577,33 +511,9 @@ class GPSPlusPlusBlock(nn.Module):
         shared_bias: bool = False,
     ) -> None:
         super().__init__()
-        for value, name in (
-            (node_dim, "node_dim"),
-            (edge_dim, "edge_dim"),
-            (global_dim, "global_dim"),
-            (num_heads, "num_heads"),
-            (max_spd, "max_spd"),
-        ):
-            _positive_int(value, name)
-        for value, name in (
-            (node_hidden_dim, "node_hidden_dim"),
-            (edge_hidden_dim, "edge_hidden_dim"),
-            (global_hidden_dim, "global_hidden_dim"),
-            (ffn_hidden_dim, "ffn_hidden_dim"),
-        ):
-            if value is not None:
-                _positive_int(value, name)
-        _validate_dropout(dropout, "dropout")
-        _validate_dropout(node_dropout, "node_dropout")
-        _validate_dropout(edge_dropout, "edge_dropout")
-        _validate_dropout(global_dropout, "global_dropout")
-        _validate_dropout(ffn_dropout, "ffn_dropout")
-        _validate_dropout(local_output_dropout, "local_output_dropout")
-        _validate_dropout(attention_output_dropout, "attention_output_dropout")
-        _validate_dropout(ffn_output_dropout, "ffn_output_dropout")
-        _validate_dropout(attention_dropout, "attention_dropout")
-        _validate_dropout(graph_dropout, "graph_dropout")
-        _validate_dropout(local_graph_dropout, "local_graph_dropout")
+        validate_dropout(local_output_dropout, "local_output_dropout")
+        validate_dropout(attention_output_dropout, "attention_output_dropout")
+        validate_dropout(ffn_output_dropout, "ffn_output_dropout")
 
         self.node_dim = node_dim
         self.edge_dim = edge_dim
@@ -856,26 +766,6 @@ def _spd_bucket(spd: Tensor, max_spd: int) -> Tensor:
     """Map ``-1``/distance labels to the shortest-path embedding vocabulary."""
 
     return spd.clamp(min=-1, max=max_spd) + 1
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-
-
-def _nonnegative_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a non-negative integer")
-
-
-def _validate_dropout(value: float, name: str) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (float, int))
-        or not math.isfinite(float(value))
-        or not 0.0 <= float(value) < 1.0
-    ):
-        raise ValueError(f"{name} must be a finite value in [0, 1)")
 
 
 __all__ = [

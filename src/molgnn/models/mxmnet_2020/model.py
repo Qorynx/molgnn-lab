@@ -10,7 +10,7 @@ from torch_geometric.data import Batch
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import batch_tensors, positive_int, validate_batched_molecular_graph
 from .basis import MXMNetRadialBasis, MXMNetSphericalBasis
 from .constants import (
     MXMNET_ENVELOPE_EXPONENT,
@@ -63,7 +63,7 @@ class MXMNet2020(BaseMolecularModel):
             (envelope_exponent, "envelope_exponent"),
             (max_atomic_number, "max_atomic_number"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
 
         self.num_targets = num_targets
         self.hidden_dim = hidden_dim
@@ -207,13 +207,7 @@ class MXMNet2020(BaseMolecularModel):
     def _batch_tensors(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, int]:
-        values = tuple(
-            getattr(batch, name, None) for name in self.required_batch_fields
-        )
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(
-                f"batch must provide {', '.join(self.required_batch_fields)} tensors"
-            )
+        values = batch_tensors(batch, self.required_batch_fields)
         (
             atomic_number,
             pos,
@@ -223,13 +217,6 @@ class MXMNet2020(BaseMolecularModel):
             one_hop_edge_index,
             graph_batch,
         ) = values
-        assert isinstance(atomic_number, Tensor)
-        assert isinstance(pos, Tensor)
-        assert isinstance(local_edge_index, Tensor)
-        assert isinstance(global_edge_index, Tensor)
-        assert isinstance(two_hop_edge_index, Tensor)
-        assert isinstance(one_hop_edge_index, Tensor)
-        assert isinstance(graph_batch, Tensor)
 
         node_count = atomic_number.shape[0] if atomic_number.ndim == 1 else -1
         if (
@@ -384,11 +371,6 @@ def _validate_edge_pair_table(pair_index: Tensor, edge_count: int, label: str) -
         encoded = pair_index[0] * edge_count + pair_index[1]
         if torch.unique(encoded).numel() != encoded.numel():
             raise ValueError(f"MXMNet {label} table must not contain duplicates")
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
 
 
 __all__ = ["MXMNet2020"]

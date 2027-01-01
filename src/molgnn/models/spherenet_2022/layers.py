@@ -170,19 +170,7 @@ class InteractionBlock(nn.Module):
         idx_kj: Tensor,
         idx_ji: Tensor,
     ) -> tuple[Tensor, Tensor]:
-        """One interaction step.
-
-        Args:
-            edge_state: ``(e1, e2)`` per edge.
-            rbf: ``[E, N]`` radial distance basis.
-            sbf: ``[Q, L*N]`` circular basis (angle).
-            t: ``[Q, L^2*N]`` full torsion basis.
-            idx_kj: ``[Q]`` incoming edge id for each triplet.
-            idx_ji: ``[Q]`` current edge id for each triplet.
-
-        Returns:
-            Updated ``(e1, e2)``.
-        """
+        """Update the two directed-edge states from radial, angular and torsional features."""
 
         x1, _ = edge_state
 

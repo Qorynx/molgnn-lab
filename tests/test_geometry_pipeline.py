@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import torch
+from torch_geometric.data import Batch
 
 from molgnn.featurizer import featurize_smiles
 from molgnn.geometry import ETKDG_V3_SEED, ensure_sample_geometry
@@ -47,6 +48,30 @@ def test_native_geometry_is_preserved() -> None:
     assert record.source == "native"
     assert torch.equal(enriched.pos, native_pos)
     assert enriched.geometry_is_proxy.tolist() == [False]
+
+
+def test_mat_dummy_is_isolated_and_preserves_batched_bonds() -> None:
+    from molgnn.models.mat_2020 import MAT
+    from molgnn.models.mat_2020.profiles import add_mat_native, mat_matrices
+    from molgnn.transforms import add_mat_inputs
+
+    samples = [
+        ensure_sample_geometry(_sample(smiles))[0] for smiles in ("CCO", "C", "CO")
+    ]
+    native = Batch.from_data_list([add_mat_native(sample) for sample in samples])
+    _, expected_mask, expected_adj, expected_dist = mat_matrices(native)
+
+    batch = Batch.from_data_list([add_mat_inputs(sample) for sample in samples])
+    model = MAT(153, 14, 1, d_model=8, num_heads=2, num_layers=1).eval()
+    inputs = []
+    model.encoder.register_forward_pre_hook(lambda module, args: inputs.append(args))
+    with torch.no_grad():
+        model(batch)
+
+    _, adjacency, distances, mask = inputs[0]
+    torch.testing.assert_close(mask, expected_mask)
+    torch.testing.assert_close(adjacency, expected_adj)
+    torch.testing.assert_close(distances, expected_dist)
 
 
 def test_mgcn_transform_preserves_native_geometry_and_provenance() -> None:

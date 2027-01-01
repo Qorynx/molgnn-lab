@@ -9,72 +9,20 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from .base import TransformError, with_shared_geometry
 
-# Far-away sentinel for the [CLS] atom's coordinates, mirroring MAT's
-# ``_DUMMY_DISTANCE``: large enough that the Gaussian RBF distance kernel
-# puts effectively zero weight on the [CLS] atom's own position when it
-# attends to real atoms (and vice versa).
 _CLS_SENTINEL_DISTANCE = 1.0e6
 
 
 def add_unimol_inputs(data: MolecularData) -> MolecularData:
-    """Clone a canonical graph and attach a ``[CLS]`` atom plus ``pos``.
-
-    Guarantees ``pos: float32 [N+1, 3]`` (via the shared geometry provider)
-    and prepends a ``[CLS]`` atom at index 0 with a zero feature vector and
-    a far-away sentinel coordinate.  ``edge_index`` / ``edge_attr`` are
-    shifted by one node and given two dummy ``[CLS]`` self-loop edges so the
-    sparse graph stays valid; ``batch`` is extended with the first atom's
-    graph id.  Graph-level labels (``y`` / ``y_mask``) are left untouched —
-    they are per-graph, not per-node, so the node-level ``[CLS]`` addition
-    does not affect them.
-    """
-
-    sample = _sample_id(data)
+    """Insert a distant [CLS] token before the canonical graph."""
+    sample = sample_id_of(data)
     if getattr(data, "batch", None) is not None:
-        raise TransformError(
-            f"sample {sample} is already batched; Uni-Mol inputs must be derived before batching"
-        )
-
-    x = getattr(data, "x", None)
-    if not isinstance(x, Tensor) or x.ndim != 2 or x.shape[0] < 1:
-        raise TransformError(f"sample {sample} has invalid x")
-    if x.dtype != torch.float32:
-        raise TransformError(f"sample {sample} x must be float32")
-    if not torch.isfinite(x).all():
-        raise TransformError(f"sample {sample} x must contain only finite values")
-
-    data = with_shared_geometry(data)
-    pos = getattr(data, "pos", None)
-    if (
-        not isinstance(pos, Tensor)
-        or pos.shape != (x.shape[0], 3)
-        or pos.dtype != torch.float32
-        or pos.device != x.device
-        or not bool(torch.isfinite(pos).all())
-    ):
-        raise TransformError(
-            f"sample {sample} requires finite float32 pos with shape [N, 3]"
-        )
-
-    device = x.device
-    num_nodes = x.shape[0]
-
-    # [CLS] atom: zero feature vector (a learnable bias after the input
-    # projection, like the upstream's fixed [CLS] token embedding) and a
-    # far-away sentinel coordinate so it stays effectively disconnected in
-    # the distance-derived attention bias.
-    cls_x = torch.zeros(1, x.shape[1], dtype=torch.float32, device=device)
-    cls_pos = pos.mean(dim=0, keepdim=True) + _CLS_SENTINEL_DISTANCE
-
-    # Shift every original node index by +1 (the [CLS] atom now owns index 0)
-    # and prepend two dummy [CLS] self-loop edges so the sparse graph remains
-    # a valid molecular graph.  Two directed self-loops mimic one bidirected
-    # bond, matching the canonical two-directed-edges-per-bond layout.
-    edge_index = getattr(data, "edge_index", None)
-    edge_attr = getattr(data, "edge_attr", None)
+        raise TransformError(f"sample {sample} is already batched")
+    graph = with_shared_geometry(data)
+    x, pos = graph.x, graph.pos
+    edge_index, edge_attr = graph.edge_index, graph.edge_attr
     if (
         not isinstance(edge_index, Tensor)
         or edge_index.ndim != 2
@@ -84,35 +32,14 @@ def add_unimol_inputs(data: MolecularData) -> MolecularData:
     if not isinstance(edge_attr, Tensor) or edge_attr.shape[0] != edge_index.shape[1]:
         raise TransformError(f"sample {sample} has invalid edge_attr")
 
-    shifted_edges = edge_index + 1
-    cls_edges = torch.zeros((2, 2), dtype=torch.long, device=device)
-    padded_edge_index = torch.cat((cls_edges, shifted_edges), dim=1)
-    cls_edge_attr = torch.zeros(
-        (2, edge_attr.shape[1]), dtype=torch.float32, device=device
-    )
-    padded_edge_attr = torch.cat((cls_edge_attr, edge_attr), dim=0)
-
-    # The [CLS] atom belongs to the same graph as the first real atom.
-    batch = getattr(data, "batch", None)
-    if batch is None:
-        batch = torch.zeros(num_nodes, dtype=torch.long, device=device)
-    cls_batch = batch[0:1]
-    padded_batch = torch.cat((cls_batch, batch), dim=0)
-
-    transformed = data.clone()
-    transformed.x = torch.cat((cls_x, x), dim=0)
-    transformed.pos = torch.cat((cls_pos, pos), dim=0)
-    transformed.edge_index = padded_edge_index
-    transformed.edge_attr = padded_edge_attr
-    transformed.batch = padded_batch
-    return transformed
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
+    cls_pos = pos.mean(dim=0, keepdim=True) + _CLS_SENTINEL_DISTANCE
+    graph.x = torch.cat((x.new_zeros(1, x.size(1)), x))
+    graph.pos = torch.cat((cls_pos, pos))
+    # The canonical profile represents the [CLS] loop as two directed edges.
+    graph.edge_index = torch.cat((edge_index.new_zeros(2, 2), edge_index + 1), dim=1)
+    graph.edge_attr = torch.cat((edge_attr.new_zeros(2, edge_attr.size(1)), edge_attr))
+    graph.batch = torch.zeros(graph.x.size(0), dtype=torch.long, device=x.device)
+    return graph
 
 
 __all__ = ["add_unimol_inputs"]

@@ -1,12 +1,12 @@
 """SchNet (Schutt et al., 2017) architecture primitives."""
 
-from .layers import (
+from .model import (
     ContinuousFilterConvolution,
     GaussianRBF,
     InteractionBlock,
+    SchNet,
     ShiftedSoftplus,
 )
-from .model import SchNet
 
 __all__ = [
     "ContinuousFilterConvolution",

@@ -8,6 +8,7 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.utils import scatter, softmax
 
+from ..contracts import positive_int
 from .constants import EQGAT_EPS, EQGAT_POLYNOMIAL_CUTOFF_P
 
 
@@ -67,7 +68,7 @@ class BesselExpansion(nn.Module):
         super().__init__()
         if cutoff <= 0:
             raise ValueError("cutoff must be positive")
-        _positive_int(num_radial, "num_radial")
+        positive_int(num_radial, "num_radial")
         self.cutoff = float(cutoff)
         self.num_radial = num_radial
         frequency = math.pi * torch.arange(1, num_radial + 1, dtype=torch.float32)
@@ -105,9 +106,9 @@ class GatedEquivariantBlock(nn.Module):
             (vector_in, "vector_in"),
             (scalar_out, "scalar_out"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if vector_out is not None:
-            _positive_int(vector_out, "vector_out")
+            positive_int(vector_out, "vector_out")
         if eps <= 0:
             raise ValueError("eps must be positive")
 
@@ -183,7 +184,7 @@ class EQGATConv(nn.Module):
             (vector_dim, "vector_dim"),
             (num_radial, "num_radial"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if vector_aggr not in {"mean", "sum"}:
             raise ValueError("vector_aggr must be either 'mean' or 'sum'")
 
@@ -250,7 +251,6 @@ class EQGATConv(nn.Module):
             )
             direction_messages = directions.unsqueeze(-1) * direction_gate
             projected_vector = self.vector_projection(vector)
-            assert isinstance(projected_vector, Tensor)
             vector_messages = (
                 direction_messages
                 + vector_gate * projected_vector[source]
@@ -293,11 +293,6 @@ def _validate_layer_inputs(
         raise ValueError("edge_index and distances must agree on edge count")
     if directions.shape != (distances.shape[0], 3):
         raise ValueError("directions must have shape [E, 3]")
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
 
 
 __all__ = [

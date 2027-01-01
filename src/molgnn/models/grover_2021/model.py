@@ -10,8 +10,14 @@ from torch.nn import functional as F
 from torch_geometric.data import Batch
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
-from .constants import ADAPTATION_NAME
+from ..contracts import (
+    batch_tensors,
+    positive_int,
+    validate_batched_molecular_graph,
+    validate_dropout,
+)
+
+ADAPTATION_NAME = "canonical_x_and_src_atom_plus_bond_attr"
 
 
 class _DynamicMPN(nn.Module):
@@ -36,10 +42,7 @@ class _DynamicMPN(nn.Module):
         self.dense = dense
         self.input_projection = nn.Linear(input_dim, output_dim)
         self.hidden_projection = nn.Linear(output_dim, output_dim)
-        # The official implementation exposes the activation as a model
-        # option and uses PReLU in the released pre-training configuration.
-        # Keep a learnable activation here instead of hard-coding ReLU so the
-        # local encoder follows that behavior while retaining its small API.
+        # The released pretraining configuration uses learnable PReLU.
         self.activation = nn.PReLU(output_dim)
         self.edge_projection = (
             nn.Linear(edge_dim, output_dim) if edge_dim is not None else None
@@ -321,19 +324,7 @@ class _PredictionFFN(nn.Module):
 
 
 class GROVER(BaseMolecularModel):
-    """GROVER's dual-view GTransformer property encoder.
-
-    The official atom recipe is not identical to this project's canonical
-    schema.  ``grover_f_atoms`` therefore records an explicit identity
-    adaptation of canonical ``x`` and ``grover_f_bonds`` records source atom
-    features concatenated with canonical bond features.  This is intentionally
-    not a released-checkpoint compatibility claim.
-
-    The shared trainer expects one tensor prediction.  The two official atom
-    branches are therefore averaged by this adapter in both modes; the
-    pretraining heads and the official branch-disagreement loss remain outside
-    this first property-only port.
-    """
+    """Dual-view GTransformer adapted to canonical atom features. The native profile uses GROVER features."""
 
     required_batch_fields = (
         "x",
@@ -374,8 +365,8 @@ class GROVER(BaseMolecularModel):
             (depth, "depth"),
             (ffn_num_layers, "ffn_num_layers"),
         ):
-            _positive_int(value, name)
-        _dropout(dropout)
+            positive_int(value, name)
+        validate_dropout(dropout)
         if dynamic_depth not in {"truncnorm", "none"}:
             raise ValueError("dynamic_depth must be 'truncnorm' or 'none'")
         if not isinstance(dense, bool) or not isinstance(res_connection, bool):
@@ -390,8 +381,8 @@ class GROVER(BaseMolecularModel):
             if readout_attention_hidden_dim is None
             else readout_attention_hidden_dim
         )
-        _positive_int(attention_hidden_dim, "attention_hidden_dim")
-        _positive_int(readout_attention_hidden_dim, "readout_attention_hidden_dim")
+        positive_int(attention_hidden_dim, "attention_hidden_dim")
+        positive_int(readout_attention_hidden_dim, "readout_attention_hidden_dim")
 
         self.atom_dim = atom_dim
         self.bond_dim = bond_dim
@@ -528,10 +519,7 @@ class GROVER(BaseMolecularModel):
     def _batch_tensors(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, int]:
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
+        values = batch_tensors(batch, self.required_batch_fields)
         x, edge_index, edge_attr, f_atoms, f_bonds, reverse_bond, graph_batch = values
         edge_count = edge_index.shape[1] if edge_index.ndim == 2 else -1
         if x.ndim != 2 or x.shape[0] < 1 or x.dtype != torch.float32:
@@ -571,10 +559,7 @@ class GROVER(BaseMolecularModel):
             edge_field="edge_index",
             forbid_self_loops=True,
         )
-        # ``grover_reverse_bond`` intentionally remains local per molecule;
-        # unlike ``edge_index`` it must not be offset by PyG's node-index
-        # batching rule.  Validate each graph in its own edge coordinate
-        # system, then convert to local indices in ``forward_branches``.
+        # Reverse-bond IDs use per-molecule edge offsets, independent of PyG node offsets.
         edge_graph = (
             graph_batch[edge_index[0]] if edge_count else graph_batch.new_empty(0)
         )
@@ -615,18 +600,4 @@ def _local_edge_index(edge_index: Tensor, node_ids: Tensor) -> Tensor:
     return local_map[edge_index]
 
 
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-
-
-def _dropout(value: float) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (float, int))
-        or not 0 <= value < 1
-    ):
-        raise ValueError("dropout must be in [0, 1)")
-
-
-__all__ = ["GROVER"]
+__all__ = ["ADAPTATION_NAME", "GROVER"]

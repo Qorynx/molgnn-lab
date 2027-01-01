@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from ..featurizer import BOND_TYPE_VOCAB, CANONICAL_FEATURE_SCHEMA_V1
 from .base import TransformError
 
@@ -25,9 +25,9 @@ def add_mpnn_edge_types(data: MolecularData) -> MolecularData:
         or edge_index.ndim != 2
         or edge_index.shape[0] != 2
     ):
-        raise TransformError(f"sample {_sample_id(data)} has invalid edge_index")
+        raise TransformError(f"sample {sample_id_of(data)} has invalid edge_index")
     if not isinstance(edge_attr, Tensor) or edge_attr.ndim != 2:
-        raise TransformError(f"sample {_sample_id(data)} has invalid edge_attr")
+        raise TransformError(f"sample {sample_id_of(data)} has invalid edge_attr")
 
     edge_types = _canonical_bond_types(data, edge_index=edge_index, edge_attr=edge_attr)
 
@@ -37,16 +37,9 @@ def add_mpnn_edge_types(data: MolecularData) -> MolecularData:
 
 
 def add_mpnn_3d_distance_bins_inputs(data: MolecularData) -> MolecularData:
-    """Attach the all-pairs distance-bin view for ``MPNNDistanceBins3D``.
+    """Combine covalent channels with distance bins over all atom pairs."""
 
-    Coordinates must be supplied by the dataset as finite ``[N, 3]`` float32
-    positions in Angstrom. Covalent pairs retain their four-way bond label;
-    every other ordered atom pair receives one of ten distance-bin labels.
-    The covalent labels may come from canonical 14-wide features or a five-wide
-    typed-bond profile whose first four columns are single/double/triple/aromatic.
-    """
-
-    sample = _sample_id(data)
+    sample = sample_id_of(data)
     if getattr(data, "batch", None) is not None:
         raise TransformError(
             f"sample {sample} is already batched; MPNN 3D inputs must be derived before batching"
@@ -127,7 +120,7 @@ def _canonical_bond_types(
 ) -> Tensor:
     """Extract the four supported canonical covalent bond labels."""
 
-    sample = _sample_id(data)
+    sample = sample_id_of(data)
     edge_count = edge_index.shape[1]
     expected_shape = (edge_count, CANONICAL_FEATURE_SCHEMA_V1.bond_dim)
     if edge_attr.shape != expected_shape or edge_attr.dtype != torch.float32:
@@ -163,7 +156,7 @@ def _mpnn_3d_bond_types(
     if edge_attr.shape == (edge_count, CANONICAL_FEATURE_SCHEMA_V1.bond_dim):
         return _canonical_bond_types(data, edge_index=edge_index, edge_attr=edge_attr)
 
-    sample = _sample_id(data)
+    sample = sample_id_of(data)
     if (
         edge_attr.shape != (edge_count, MPNN_3D_TYPED_BOND_DIM)
         or edge_attr.dtype != torch.float32
@@ -213,13 +206,6 @@ def _reciprocal_bond_type_matrix(
             f"sample {sample} edge_index must provide reciprocal edges with matching bond types"
         )
     return bond_type_matrix
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
 
 
 __all__ = [

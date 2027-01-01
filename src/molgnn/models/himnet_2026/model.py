@@ -10,7 +10,12 @@ from torch.nn import functional as F
 from torch_geometric.data import Batch
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import (
+    batch_tensors,
+    positive_int,
+    validate_batched_molecular_graph,
+    validate_dropout,
+)
 from .layers import (
     ConsensusFingerprintEncoder,
     HierarchicalDirectedEncoder,
@@ -61,8 +66,8 @@ class HimNet(BaseMolecularModel):
             (fusion_heads, "fusion_heads"),
             (num_targets, "num_targets"),
         ):
-            _positive_int(value, name)
-        _dropout(dropout)
+            positive_int(value, name)
+        validate_dropout(dropout)
         if hidden_dim % interaction_heads:
             raise ValueError("hidden_dim must be divisible by interaction_heads")
         if hidden_dim % fusion_heads:
@@ -166,10 +171,7 @@ class HimNet(BaseMolecularModel):
     def _batch_tensors(
         self, batch: Batch
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, int]:
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
+        values = batch_tensors(batch, self.required_batch_fields)
         (
             x,
             edge_index,
@@ -179,13 +181,6 @@ class HimNet(BaseMolecularModel):
             node_type,
             fp_features,
         ) = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(reverse_edge_index, Tensor)
-        assert isinstance(node_batch, Tensor)
-        assert isinstance(node_type, Tensor)
-        assert isinstance(fp_features, Tensor)
 
         if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
             raise ValueError(
@@ -349,20 +344,6 @@ class HimNet(BaseMolecularModel):
             raise ValueError(
                 "batch.himnet_edge_index contains an invalid hierarchy relation"
             )
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
-
-
-def _dropout(value: float) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (float, int))
-        or not 0 <= value < 1
-    ):
-        raise ValueError("dropout must be in [0, 1)")
 
 
 __all__ = ["HimNet"]

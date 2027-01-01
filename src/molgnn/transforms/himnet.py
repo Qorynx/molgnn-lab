@@ -49,12 +49,7 @@ def add_himnet_inputs(data: MolecularData) -> HimNetData:
     """
 
     partition = _resolve_brics_partition(data)
-    x = getattr(data, "x", None)
-    edge_index = getattr(data, "edge_index", None)
-    edge_attr = getattr(data, "edge_attr", None)
-    assert isinstance(x, Tensor)
-    assert isinstance(edge_index, Tensor)
-    assert isinstance(edge_attr, Tensor)
+    x, edge_index, edge_attr = data.x, data.edge_index, data.edge_attr
     if x.device != edge_index.device or x.device != edge_attr.device:
         raise TransformError("canonical HimNet inputs must share one device")
 

@@ -14,6 +14,8 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 from torch_geometric.utils import scatter
 
+from ..contracts import positive_int, validate_dropout
+
 
 class SegmentedSelfAttention(nn.Module):
     """Self-attention independently over contiguous graph segments.
@@ -33,9 +35,9 @@ class SegmentedSelfAttention(nn.Module):
         output_projection: bool = True,
     ) -> None:
         super().__init__()
-        _positive_int(feature_dim, "feature_dim")
-        _positive_int(num_heads, "num_heads")
-        _dropout(dropout)
+        positive_int(feature_dim, "feature_dim")
+        positive_int(num_heads, "num_heads")
+        validate_dropout(dropout)
         if feature_dim % num_heads:
             raise ValueError("feature_dim must be divisible by num_heads")
         if not isinstance(bias, bool):
@@ -114,8 +116,8 @@ class HierarchicalDirectedEncoder(nn.Module):
             (hidden_dim, "hidden_dim"),
             (depth, "depth"),
         ):
-            _positive_int(value, name)
-        _dropout(dropout)
+            positive_int(value, name)
+        validate_dropout(dropout)
 
         self.atom_dim = atom_dim
         self.bond_dim = bond_dim
@@ -219,10 +221,10 @@ class HierarchicalInteractionEncoder(nn.Module):
         dropout: float,
     ) -> None:
         super().__init__()
-        _positive_int(atom_dim, "atom_dim")
-        _positive_int(hidden_dim, "hidden_dim")
-        _positive_int(num_heads, "num_heads")
-        _dropout(dropout)
+        positive_int(atom_dim, "atom_dim")
+        positive_int(hidden_dim, "hidden_dim")
+        positive_int(num_heads, "num_heads")
+        validate_dropout(dropout)
         if hidden_dim % num_heads:
             raise ValueError("hidden_dim must be divisible by num_heads")
 
@@ -277,8 +279,8 @@ class ConsensusFingerprintEncoder(nn.Module):
         similarity_threshold: float,
     ) -> None:
         super().__init__()
-        _positive_int(hidden_dim, "hidden_dim")
-        _dropout(dropout)
+        positive_int(hidden_dim, "hidden_dim")
+        validate_dropout(dropout)
         if (
             isinstance(similarity_threshold, bool)
             or not isinstance(similarity_threshold, (float, int))
@@ -406,9 +408,9 @@ class TwoViewAttentionFusion(nn.Module):
 
     def __init__(self, hidden_dim: int, *, num_heads: int, dropout: float) -> None:
         super().__init__()
-        _positive_int(hidden_dim, "hidden_dim")
-        _positive_int(num_heads, "num_heads")
-        _dropout(dropout)
+        positive_int(hidden_dim, "hidden_dim")
+        positive_int(num_heads, "num_heads")
+        validate_dropout(dropout)
         if hidden_dim % num_heads:
             raise ValueError("hidden_dim must be divisible by num_heads")
 
@@ -451,20 +453,6 @@ def _fingerprint_encoder(
         nn.Dropout(dropout),
         nn.Linear(intermediate_dim, hidden_dim),
     )
-
-
-def _positive_int(value: int, field: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{field} must be a positive integer")
-
-
-def _dropout(value: float) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (float, int))
-        or not 0 <= value < 1
-    ):
-        raise ValueError("dropout must be in [0, 1)")
 
 
 __all__ = [

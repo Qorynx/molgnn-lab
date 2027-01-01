@@ -12,7 +12,7 @@ from torch_geometric.nn import global_add_pool, global_max_pool, global_mean_poo
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import batch_tensors, validate_batched_molecular_graph
 from .layers import (
     GaussianSmearing,
     GraphMVPInteractionBlock,
@@ -230,15 +230,8 @@ class GraphMVP(BaseMolecularModel):
             self.initialization = "pretrained"
 
     def forward(self, batch: Batch) -> Tensor:
-        values = tuple(
-            getattr(batch, name, None) for name in self.required_batch_fields
-        )
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError("batch is missing GraphMVP tensors")
-        edge_index = batch.edge_index
-        graph_batch = batch.batch
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(graph_batch, Tensor)
+        batch_tensors(batch, self.required_batch_fields)
+        edge_index, graph_batch = batch.edge_index, batch.batch
         if self.feature_profile == "simple":
             atoms, bonds = (
                 batch.graphmvp_simple_atom_attr,
@@ -247,8 +240,6 @@ class GraphMVP(BaseMolecularModel):
         else:
             atoms, bonds = batch.graphmvp_ogb_atom_attr, batch.graphmvp_ogb_bond_attr
         node_count = atoms.size(0)
-        if graph_batch.shape != (node_count,) or graph_batch.dtype != torch.long:
-            raise ValueError("batch.batch must assign every GraphMVP atom")
         num_graphs = validate_batched_molecular_graph(
             edge_index, graph_batch, num_nodes=node_count, device=graph_batch.device
         )

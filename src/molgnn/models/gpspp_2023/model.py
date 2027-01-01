@@ -1,18 +1,6 @@
-"""The 2D GPS++ hybrid molecular graph architecture.
-
-This module ports the reusable GPS++ trunk to the project's canonical sparse
-PyG graph boundary.  It deliberately adapts the source PCQM4Mv2 categorical
-encoder to continuous ``x`` and ``edge_attr`` projections, while preserving
-the architecture that follows: directed edge/node/global message passing in
-parallel with shortest-path-biased self-attention, then a residual FFN.
-
-Coordinates, PCQM4Mv2-specific positional encodings, and auxiliary denoising
-or reconstruction losses are intentionally outside this 2D runtime model.
-"""
+"""GPS++ for 2D molecular graphs."""
 
 from __future__ import annotations
-
-import math
 
 import torch
 from torch import Tensor, nn
@@ -20,23 +8,12 @@ from torch_geometric.data import Batch
 from torch_geometric.utils import scatter
 
 from ..base import BaseMolecularModel
-from ..contracts import validate_batched_molecular_graph
+from ..contracts import batch_tensors, molecular_batch, positive_int, validate_dropout
 from .layers import GPSPlusPlusBlock, LayerNormMLP
 
 
 class GPSPlusPlus(BaseMolecularModel):
-    """Hybrid local-MPNN and SPD-biased Transformer graph predictor.
-
-    ``gpspp_inputs`` derives a complete, ordered atom-pair view before PyG
-    batching.  ``gpspp_pair_index`` is used only to construct a graph-local
-    shortest-path-distance bias for self-attention; the local branch still
-    uses the canonical directed covalent ``edge_index`` and ``edge_attr``.
-
-    The model accepts continuous atom and bond features so it remains usable
-    with the shared canonical featurizer and alternative MoleculeNet datasets.
-    It does not reinterpret those tensors as Graphcore's PCQM4Mv2 categorical
-    feature profile.
-    """
+    """Combine local messages and shortest-path attention over canonical features."""
 
     required_batch_fields = (
         "x",
@@ -82,7 +59,7 @@ class GPSPlusPlus(BaseMolecularModel):
             (decoder_hidden_dim, "decoder_hidden_dim"),
             (num_targets, "num_targets"),
         ):
-            _positive_int(value, name)
+            positive_int(value, name)
         if node_dim % num_heads:
             raise ValueError("node_dim must be divisible by num_heads")
         for value, name in (
@@ -94,7 +71,7 @@ class GPSPlusPlus(BaseMolecularModel):
             (ffn_dropout, "ffn_dropout"),
             (max_stochastic_depth, "max_stochastic_depth"),
         ):
-            _dropout(value, name)
+            validate_dropout(value, name)
 
         self.atom_dim = atom_dim
         self.bond_dim = bond_dim
@@ -156,15 +133,21 @@ class GPSPlusPlus(BaseMolecularModel):
     def forward(self, batch: Batch) -> Tensor:
         """Return raw regression values or classification logits ``[B, T]``."""
 
-        (
-            x,
-            edge_index,
-            edge_attr,
+        x, edge_index, edge_attr, graph_batch, num_graphs = molecular_batch(
+            batch, self.atom_dim, self.bond_dim
+        )
+        pair_index, spd = batch_tensors(batch, ("gpspp_pair_index", "gpspp_spd"))
+        if pair_index.device != x.device or spd.device != x.device:
+            raise ValueError("all GPS++ batch tensors must share the node device")
+        _validate_pyg_graph_order(graph_batch, num_graphs)
+        _validate_reciprocal_edges(edge_index, edge_attr, num_nodes=x.shape[0])
+        _validate_pair_contract(
             pair_index,
             spd,
             graph_batch,
-            num_graphs,
-        ) = self._batch_tensors(batch)
+            num_graphs=num_graphs,
+            num_nodes=x.shape[0],
+        )
         nodes = self.node_encoder(x)
         edges = self.edge_encoder(edge_attr)
         globals_ = self.global_embedding.unsqueeze(0).expand(num_graphs, -1)
@@ -189,68 +172,6 @@ class GPSPlusPlus(BaseMolecularModel):
             reduce="sum",
         )
         return self.decoder(graph_nodes)
-
-    def _batch_tensors(
-        self, batch: Batch
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, int]:
-        """Fetch and validate the 2D GPS++ graph and all-pair contract."""
-
-        names = self.required_batch_fields
-        values = tuple(getattr(batch, name, None) for name in names)
-        if not all(isinstance(value, Tensor) for value in values):
-            raise ValueError(f"batch must provide {', '.join(names)} tensors")
-        x, edge_index, edge_attr, pair_index, spd, graph_batch = values
-        assert isinstance(x, Tensor)
-        assert isinstance(edge_index, Tensor)
-        assert isinstance(edge_attr, Tensor)
-        assert isinstance(pair_index, Tensor)
-        assert isinstance(spd, Tensor)
-        assert isinstance(graph_batch, Tensor)
-
-        if x.ndim != 2 or x.shape[0] < 1 or x.shape[1] != self.atom_dim:
-            raise ValueError(
-                f"batch.x must have shape [N, {self.atom_dim}] with N >= 1"
-            )
-        if x.dtype != torch.float32 or not torch.isfinite(x).all():
-            raise ValueError("batch.x must contain finite torch.float32 values")
-        if (
-            edge_index.ndim != 2
-            or edge_index.shape[0] != 2
-            or edge_index.dtype != torch.long
-        ):
-            raise ValueError(
-                "batch.edge_index must have shape [2, E] and dtype torch.long"
-            )
-        edge_count = edge_index.shape[1]
-        if edge_attr.shape != (edge_count, self.bond_dim):
-            raise ValueError(f"batch.edge_attr must have shape [E, {self.bond_dim}]")
-        if edge_attr.dtype != torch.float32 or not torch.isfinite(edge_attr).all():
-            raise ValueError("batch.edge_attr must contain finite torch.float32 values")
-        if graph_batch.shape != (x.shape[0],) or graph_batch.dtype != torch.long:
-            raise ValueError("batch.batch must have shape [N] and dtype torch.long")
-        if any(value.device != x.device for value in values):
-            raise ValueError("all GPS++ batch tensors must share the node device")
-        if graph_batch.numel() == 0 or graph_batch.min() < 0:
-            raise ValueError("batch.batch must contain non-negative graph indices")
-
-        num_graphs = validate_batched_molecular_graph(
-            edge_index,
-            graph_batch,
-            num_nodes=x.shape[0],
-            device=x.device,
-            edge_field="edge_index",
-            forbid_self_loops=True,
-        )
-        _validate_pyg_graph_order(graph_batch, num_graphs)
-        _validate_reciprocal_edges(edge_index, edge_attr, num_nodes=x.shape[0])
-        _validate_pair_contract(
-            pair_index,
-            spd,
-            graph_batch,
-            num_graphs=num_graphs,
-            num_nodes=x.shape[0],
-        )
-        return x, edge_index, edge_attr, pair_index, spd, graph_batch, num_graphs
 
 
 def _validate_reciprocal_edges(
@@ -363,21 +284,6 @@ def _drop_path_rate(block_index: int, depth: int, maximum: float) -> float:
     if depth == 1:
         return 0.0
     return maximum * block_index / (depth - 1)
-
-
-def _positive_int(value: int, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-
-
-def _dropout(value: float, name: str) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (float, int))
-        or not math.isfinite(float(value))
-        or not 0.0 <= float(value) < 1.0
-    ):
-        raise ValueError(f"{name} must be a finite value in [0, 1)")
 
 
 GPSPP = GPSPlusPlus

@@ -6,13 +6,15 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.utils import scatter
 
-from .constants import (
-    MGCN_ETA,
-    MGCN_NUM_RBF,
-    MGCN_RBF_BETA,
-    MGCN_RBF_HIGH,
-    MGCN_RBF_LOW,
-)
+MGCN_HIDDEN_DIM = 128
+MGCN_NUM_LAYERS = 4
+MGCN_ETA = 0.8
+MGCN_NUM_RBF = 5
+MGCN_RBF_LOW = 0.0
+MGCN_RBF_HIGH = 5.0
+MGCN_RBF_BETA = 1.0
+MGCN_MAX_ATOMIC_NUMBER = 118
+MGCN_EPS = 1.0e-8
 
 
 class GaussianRBF(nn.Module):
@@ -76,15 +78,7 @@ class PairEmbedding(nn.Module):
         return a * b + clamped.square() // 4
 
     def forward(self, source_atomic: Tensor, target_atomic: Tensor) -> Tensor:
-        """Embed edges from source and target atomic numbers.
-
-        Args:
-            source_atomic: ``[E]`` atomic numbers of source nodes.
-            target_atomic: ``[E]`` atomic numbers of target nodes.
-
-        Returns:
-            ``[E, hidden_dim]`` edge embeddings.
-        """
+        """Embed directed pairs of atomic numbers."""
         ids = self.pair_id(source_atomic, target_atomic)
         return self.embedding(ids)
 
@@ -116,18 +110,7 @@ class InteractionLayer(nn.Module):
         rbf: Tensor,
         edge_index: Tensor,
     ) -> tuple[Tensor, Tensor]:
-        """Apply one interaction layer.
-
-        Args:
-            atom: ``[N, hidden_dim]`` current atom states.
-            edge: ``[E, hidden_dim]`` current edge states (level ``l``).
-            rbf: ``[E, num_rbf]`` expanded distances.
-            edge_index: ``[2, E]`` directed edges ``j -> i`` (source, target).
-
-        Returns:
-            ``(atom_next, edge_next)`` where ``atom_next`` is ``[N, hidden_dim]``
-            and ``edge_next`` is ``[E, hidden_dim]``.
-        """
+        """Update [N, H] atom and [E, H] edge states using distance features."""
         source, target = edge_index
 
         # Eq. (5): edge_next = eta * edge + (1 - eta) * W_ue(atom_s * atom_t)
@@ -149,4 +132,17 @@ class InteractionLayer(nn.Module):
         return atom_next, edge_next
 
 
-__all__ = ["GaussianRBF", "InteractionLayer", "PairEmbedding"]
+__all__ = [
+    "MGCN_EPS",
+    "MGCN_ETA",
+    "MGCN_HIDDEN_DIM",
+    "MGCN_MAX_ATOMIC_NUMBER",
+    "MGCN_NUM_LAYERS",
+    "MGCN_NUM_RBF",
+    "MGCN_RBF_BETA",
+    "MGCN_RBF_HIGH",
+    "MGCN_RBF_LOW",
+    "GaussianRBF",
+    "InteractionLayer",
+    "PairEmbedding",
+]

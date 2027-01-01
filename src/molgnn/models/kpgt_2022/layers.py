@@ -1,13 +1,7 @@
-"""PyTorch/PyG port of the official KPGT LiGhT building blocks.
+"""KPGT LiGhT layers from src/model/light.py at 47dc1646c70b2138a157de481d24a1ac35d174cd.
 
-Provenance: ``OFFICIAL CODE src/model/light.py`` at revision
-``47dc1646c70b2138a157de481d24a1ac35d174cd`` (DGL implementation). The
-module/attribute names intentionally mirror the official classes so that
-pretrained checkpoints load without key remapping. Where the paper differs,
-the official behavior is kept: pre-LN placement, ``hidden_dim**-0.5``
-attention scale, and destination-wise edge softmax over the sparse path
-graph (never complete attention).
-"""
+The checkpoint uses pre-LN, hidden_dim**-0.5 scaling and destination-wise
+softmax over a sparse path graph."""
 
 from __future__ import annotations
 

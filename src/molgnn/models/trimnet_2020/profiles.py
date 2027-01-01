@@ -30,15 +30,6 @@ _FIELDS = (
 )
 
 
-def _graph(batch: Batch) -> Batch:
-    return Batch(
-        x=batch.trimnet_x,
-        edge_index=batch.trimnet_edge_index,
-        edge_attr=batch.trimnet_edge_attr,
-        batch=batch.trimnet_batch,
-    )
-
-
 class DrugTrimNet(TrimNet2020):
     required_batch_fields = _FIELDS
 
@@ -54,7 +45,7 @@ class DrugTrimNet(TrimNet2020):
         super().__init__(39, 10, hidden_dim, depth, heads, 3, 2 * num_targets, dropout)
 
     def forward_training(self, batch: Batch) -> ModelTrainingOutput:
-        output = super().forward(_graph(batch))
+        output = super().forward(batch)
         logits = output.reshape(output.size(0), -1, 2)
         return ModelTrainingOutput(
             logits[:, :, 1] - logits[:, :, 0], components={"class_logits": logits}
@@ -91,9 +82,6 @@ class QuantumTrimNet(TrimNet2020):
 
     def _predictor(self, hidden_dim: int, num_targets: int) -> nn.Module:
         return nn.Linear(2 * hidden_dim, num_targets)
-
-    def forward(self, batch: Batch) -> Tensor:
-        return super().forward(_graph(batch))
 
 
 class DrugCrossEntropy(WeightedTaskCrossEntropy):

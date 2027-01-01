@@ -9,7 +9,7 @@ import torch
 from rdkit import Chem
 from torch import Tensor
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from .base import TransformError
 from .native_features import source_molecule
 
@@ -76,30 +76,30 @@ def add_neural_fingerprint_inputs(data: MolecularData) -> MolecularData:
     smiles = getattr(data, "smiles", None)
     if not isinstance(smiles, str) or not smiles:
         raise TransformError(
-            f"sample {_sample_id(data)} is missing source SMILES metadata"
+            f"sample {sample_id_of(data)} is missing source SMILES metadata"
         )
 
     mol = source_molecule(data, smiles)
     if mol is None:
-        raise TransformError(f"sample {_sample_id(data)} has invalid source SMILES")
+        raise TransformError(f"sample {sample_id_of(data)} has invalid source SMILES")
 
     canonical_x = getattr(data, "x", None)
     edge_index = getattr(data, "edge_index", None)
     if not isinstance(canonical_x, Tensor) or canonical_x.ndim != 2:
-        raise TransformError(f"sample {_sample_id(data)} has invalid x")
+        raise TransformError(f"sample {sample_id_of(data)} has invalid x")
     if (
         not isinstance(edge_index, Tensor)
         or edge_index.ndim != 2
         or edge_index.shape[0] != 2
     ):
-        raise TransformError(f"sample {_sample_id(data)} has invalid edge_index")
+        raise TransformError(f"sample {sample_id_of(data)} has invalid edge_index")
     if edge_index.dtype != torch.long:
         raise TransformError(
-            f"sample {_sample_id(data)} edge_index must have dtype torch.long"
+            f"sample {sample_id_of(data)} edge_index must have dtype torch.long"
         )
     if mol.GetNumAtoms() != canonical_x.shape[0]:
         raise TransformError(
-            f"sample {_sample_id(data)} source SMILES atom count does not match x"
+            f"sample {sample_id_of(data)} source SMILES atom count does not match x"
         )
 
     expected_edges = [
@@ -113,7 +113,7 @@ def add_neural_fingerprint_inputs(data: MolecularData) -> MolecularData:
     actual_edges = [tuple(pair) for pair in edge_index.t().tolist()]
     if Counter(actual_edges) != Counter(expected_edges):
         raise TransformError(
-            f"sample {_sample_id(data)} edge_index does not match source SMILES connectivity"
+            f"sample {sample_id_of(data)} edge_index does not match source SMILES connectivity"
         )
 
     atom_tensor = _atom_feature_tensor(mol, device=canonical_x.device)
@@ -122,7 +122,7 @@ def add_neural_fingerprint_inputs(data: MolecularData) -> MolecularData:
         bond = mol.GetBondBetweenAtoms(source, target)
         if bond is None:
             raise TransformError(
-                f"sample {_sample_id(data)} has no source bond for edge {source}->{target}"
+                f"sample {sample_id_of(data)} has no source bond for edge {source}->{target}"
             )
         edge_rows.append(_bond_features(bond))
 
@@ -139,7 +139,9 @@ def add_neural_fingerprint_inputs(data: MolecularData) -> MolecularData:
     if edge_tensor.shape != (edge_index.shape[1], NEURAL_FP_BOND_DIM):
         raise AssertionError("Neural Fingerprint bond feature dimension mismatch")
     if not torch.isfinite(atom_tensor).all() or not torch.isfinite(edge_tensor).all():
-        raise TransformError(f"sample {_sample_id(data)} produced non-finite features")
+        raise TransformError(
+            f"sample {sample_id_of(data)} produced non-finite features"
+        )
 
     transformed = data.clone()
     transformed.neural_fp_x = atom_tensor
@@ -187,13 +189,6 @@ def _one_of_k_encoding_unk(
     """Maps inputs not in the allowable set to the last element."""
     target = value if value in allowable_set else allowable_set[-1]
     return [float(target == item) for item in allowable_set]
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.flatten()[0].item())
-    return "<unknown>"
 
 
 __all__ = [

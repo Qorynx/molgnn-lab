@@ -1,22 +1,6 @@
-"""3D Infomax contrastive objectives.
+"""3D Infomax Eq. 2 from commons/losses.py at 5cd32629c690e119bcae8726acedefdb0aa037fc.
 
-Provenance: ``OFFICIAL CODE`` ``commons/losses.py``
-``NTXentMultiplePositives`` at revision
-``5cd32629c690e119bcae8726acedefdb0aa037fc`` and the paper's Equation (2).
-The decisive property: the positive pair is EXCLUDED from the denominator,
-
-    loss_i = -log( sum_pos exp(sim/tau) / sum_{negatives} exp(sim/tau) )
-
-where negatives are all conformers of *other* molecules in the batch. Two
-implementations are provided:
-
-- :class:`NTXentMultiplePositives` is a faithful clone of the source tensor
-  math for fixed conformer counts (used as parity reference);
-- :func:`multi_positive_infomax_loss` reformulates it with owner masks and
-  ``logsumexp`` so variable positive counts stay numerically stable while
-  producing identical values whenever every molecule owns the same number of
-  conformers.
-"""
+Only conformers of other molecules contribute to the denominator."""
 
 from __future__ import annotations
 
@@ -70,14 +54,7 @@ def multi_positive_infomax_loss(
     *,
     tau: float = 0.1,
 ) -> Tensor:
-    """Owner-masked single/multi-positive objective with logsumexp stability.
-
-    ``z3d`` holds one row per conformer; ``conformer_owner[t]`` maps row ``t``
-    to its molecule. Positives of molecule ``i`` are exactly its owned rows,
-    negatives are all remaining rows, matching the official denominator.
-    With a constant conformer count this equals
-    :class:`NTXentMultiplePositives`.
-    """
+    """Use owner masks and logsumexp to support a different conformer count per molecule."""
 
     if not math.isfinite(tau) or tau <= 0:
         raise ValueError("tau must be positive")

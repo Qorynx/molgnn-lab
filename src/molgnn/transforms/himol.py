@@ -1,10 +1,4 @@
-"""HiMol's deterministic atom--motif--graph topology view.
-
-The transform owns all BRICS/ring preprocessing and leaves the canonical
-``MolecularData`` graph untouched.  The model view is built from SMILES, as in
-the author implementation, so native QM9 coordinates and explicit-H SDF nodes
-are deliberately not consumed by this 2-D architecture.
-"""
+"""2D HiMol atom–motif–graph topology from BRICS cuts and rings."""
 
 from __future__ import annotations
 

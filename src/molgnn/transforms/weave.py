@@ -1,20 +1,7 @@
-"""Sparse 2D pair inputs for the 2016 Weave architecture.
+"""Weave W2N2 includes self-pairs and ordered pairs up to two hops apart.
 
-The original Weave model keeps a representation for ordered atom pairs in
-addition to atom representations.  This transform derives that pair view from
-one canonical, unbatched molecular graph without materialising a dense
-``[N, N, F]`` tensor.  The built-in profile is the common W2N2 setting: all
-self-pairs and all atom pairs at graph distance at most two.
-
-``weave_pair_attr`` has the project-local 22-wide profile:
-
-* canonical 14-wide bond features for covalent pairs (zeros otherwise),
-* one same-ring indicator, and
-* seven exact shortest-path-distance indicators for distances 1 through 7.
-
-Only the first two distance channels can be active in this W2N2 transform;
-the full seven-wide block preserves a stable Weave pair-feature contract.
-"""
+The 22 columns hold 14 bond features, one same-ring flag and seven distance
+indicators. Only the first two distance indicators can be active here."""
 
 from __future__ import annotations
 
@@ -24,9 +11,9 @@ import torch
 from rdkit import Chem
 from torch import Tensor
 
-from ..data import MolecularData
+from ..data import MolecularData, sample_id_of
 from ..featurizer import CANONICAL_FEATURE_SCHEMA_V1, atom_features, bond_features
-from .base import TransformError
+from .base import TransformError, graph_tensors
 from .native_features import source_molecule
 
 WEAVE_MAX_PAIR_DISTANCE = 2
@@ -40,25 +27,9 @@ WEAVE_PAIR_FEATURE_DIM = (
 
 
 def add_weave_inputs(data: MolecularData) -> MolecularData:
-    """Clone one canonical graph and attach sparse W2N2 Weave pair tensors.
+    """Build sparse pair indices and features before batching."""
 
-    The source graph must be an unbatched canonical-2D sample whose SMILES,
-    atom count, directed covalent connectivity, and 14-wide bond features are
-    consistent with one another.  The returned clone has:
-
-    * ``weave_pair_index``: ordered ``[2, Q]`` atom pairs, including every
-      self-pair and both directions of every non-self pair within two bonds;
-    * ``weave_pair_attr``: ``[Q, 22]`` features aligned with those pairs.
-
-    This transform is deliberately independent of targets, coordinates, and
-    generic batching.  It must run before PyG batches the samples.
-    """
-
-    sample = _sample_id(data)
-    if getattr(data, "batch", None) is not None:
-        raise TransformError(
-            f"sample {sample} is already batched; Weave inputs must be derived before PyG batching"
-        )
+    sample = sample_id_of(data)
 
     smiles = getattr(data, "smiles", None)
     if not isinstance(smiles, str) or not smiles:
@@ -67,9 +38,7 @@ def add_weave_inputs(data: MolecularData) -> MolecularData:
     if mol is None:
         raise TransformError(f"sample {sample} has invalid source SMILES")
 
-    x = _tensor(data, "x")
-    edge_index = _tensor(data, "edge_index")
-    edge_attr = _tensor(data, "edge_attr")
+    x, edge_index, edge_attr = graph_tensors(data)
     _validate_canonical_graph(
         x=x,
         edge_index=edge_index,
@@ -267,22 +236,6 @@ def _same_ring_pairs(mol: Chem.Mol) -> set[tuple[int, int]]:
         for source in atom_indices:
             pairs.update((source, target) for target in atom_indices)
     return pairs
-
-
-def _tensor(data: MolecularData, name: str) -> Tensor:
-    value = getattr(data, name, None)
-    if not isinstance(value, Tensor):
-        raise TransformError(
-            f"sample {_sample_id(data)} is missing tensor field '{name}'"
-        )
-    return value
-
-
-def _sample_id(data: MolecularData) -> int | str:
-    value = getattr(data, "sample_id", None)
-    if isinstance(value, Tensor) and value.numel():
-        return int(value.reshape(-1)[0].item())
-    return "<unknown>"
 
 
 __all__ = [
